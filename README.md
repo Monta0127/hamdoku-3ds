@@ -137,3 +137,7 @@ CIA は 3DSX と違い、`resources/app.rsf` の権限どおりにしか SD カ�
 SD への書き込み権限（`DirectSdmcWrite`）などが足りないと、この ErrDisp が出ます。
 `app.rsf` は実績のある Universal-Updater の権限セットに合わせてあります。
 それでも出る場合は、FBI で **SD** にインストールしているか（NAND ではなく）と、古い版を一度削除して入れ直したかを確認してください。
+
+## ライセンス
+
+MIT License（`LICENSE` 参照）。
