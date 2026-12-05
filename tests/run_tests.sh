@@ -35,6 +35,10 @@ PY
 $CC $CFLAGS -o "$OUT/manifest" test_manifest.c ../source/manifest.c ../source/ed25519.c ../source/sha.c
 "$OUT/manifest" "$OUT/update.json"
 
-$CC $CFLAGS -o "$OUT/queens" test_queens.c queens_gen.c ../source/queens.c
+$CC $CFLAGS -o "$OUT/queens" test_queens.c queens_gen.c duo_solver.c ../source/queens.c
 "$OUT/queens"
+
+mkdir -p "$OUT/save"
+$CC $CFLAGS -DDATA_DIR=\"$OUT/save\" -o "$OUT/save_test" test_save.c ../source/save.c ../source/queens.c
+"$OUT/save_test"
 echo "ALL HOST TESTS PASSED"

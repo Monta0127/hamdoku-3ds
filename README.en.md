@@ -3,7 +3,7 @@
 [日本語](README.md) | English
 
 A puzzle game you **install as a CIA** on a 3DS with custom firmware (CFW). The rules are the same as
-Meowdoku / LinkedIn Queens, with hamsters. It updates itself from GitHub Releases and is available in
+Meowdoku / LinkedIn Queens, with hamsters. It has two modes (Normal and Duo), updates itself from GitHub Releases and is available in
 Japanese and English.
 
 ## Install
@@ -27,6 +27,17 @@ The QR code always points to the latest release's `hamdoku.cia`. If it does not 
 - Put **exactly one hamster in every row, every column and every coloured region.**
 - Hamsters may **not touch each other, not even diagonally.**
 - Every puzzle has exactly one solution and can be solved by logic alone.
+
+**Modes**
+- **Normal**: 5×5 to 10×10, one hamster per row, column and region.
+- **Duo Mode**: 9×9 and 10×10, **two hamsters** per row, column and region (still no touching). Smaller boards
+  have no valid layout, so these are the only two sizes.
+
+**Mistakes and disqualification** (both modes)
+- A hamster on a wrong cell is a mistake and the cell becomes a ×. **Three mistakes disqualify you.**
+- Then choose: **retry with a new puzzle**, or **carry on without a record** (time, win count and streak are not saved).
+
+**Streak**: clears in a row without being disqualified, recorded per mode (current and best).
 
 | Control | Action |
 |---|---|

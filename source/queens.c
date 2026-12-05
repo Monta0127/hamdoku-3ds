@@ -1,5 +1,6 @@
 #include "queens.h"
 #include "puzzle_bank.h"
+#include "puzzle_bank_duo.h"
 #include <string.h>
 
 /* ------------------------------------------------------------------ RNG */
@@ -65,13 +66,29 @@ int queens_region_reach(int n, const uint8_t *region, int start, int g)
 
 #define region_reach queens_region_reach
 
+/* ------------------------------------------------------------------ helpers */
+
+static inline int kk(const QBoard *b) { return b->k == 2 ? 2 : 1; }
+
+int queens_min_size(int mode) { return mode == MODE_DUO ? Q_DUO_MIN : Q_MIN; }
+int queens_max_size(int mode) { (void)mode; return Q_MAX; }
+
+bool queens_is_solution(const QBoard *b, int idx)
+{
+    const int n = b->n, r = idx / n, c = idx % n;
+    return c == b->solution[r] || (kk(b) == 2 && c == b->solution2[r]);
+}
+
 /* ------------------------------------------------------------------ puzzle bank */
 
-void queens_transform(QBoard *dst, int n, const uint8_t *region, const uint8_t *solution,
-                      int sym, const uint8_t *perm)
+void queens_transform_k(QBoard *dst, int n, int k, const uint8_t *region, const uint8_t *solution,
+                        const uint8_t *solution2, int sym, const uint8_t *perm)
 {
+    uint8_t mask[Q_CELLS];
     memset(dst, 0, sizeof(*dst));
+    memset(mask, 0, sizeof(mask));
     dst->n = (uint8_t)n;
+    dst->k = (uint8_t)k;
     for (int r = 0; r < n; r++) {
         for (int c = 0; c < n; c++) {
             int tr = r, tc = c;
@@ -79,34 +96,75 @@ void queens_transform(QBoard *dst, int n, const uint8_t *region, const uint8_t *
             if (sym & 2) tc = n - 1 - tc;                  /* mirror left/right */
             if (sym & 4) tr = n - 1 - tr;                  /* mirror top/bottom */
             dst->region[tr * n + tc] = perm[region[r * n + c]];
-            if (solution[r] == c) dst->solution[tr] = (uint8_t)tc;
+            if (solution[r] == c || (k == 2 && solution2[r] == c)) mask[tr * n + tc] = 1;
         }
+    }
+    for (int r = 0; r < n; r++) {
+        int seen = 0;
+        for (int c = 0; c < n; c++)
+            if (mask[r * n + c]) {
+                if (seen == 0) dst->solution[r] = (uint8_t)c;
+                else dst->solution2[r] = (uint8_t)c;
+                seen++;
+            }
+    }
+}
+
+void queens_transform(QBoard *dst, int n, const uint8_t *region, const uint8_t *solution,
+                      int sym, const uint8_t *perm)
+{
+    queens_transform_k(dst, n, 1, region, solution, NULL, sym, perm);
+}
+
+static const uint8_t *bank_entry(int mode, int n, int index)
+{
+    if (mode == MODE_DUO) {
+        if (n < Q_DUO_MIN || n > Q_MAX || index < 0 || index >= DUO_BANK_COUNT[n]) return NULL;
+        return DUO_BANK_DATA[n] + (size_t)index * (size_t)(n * n + 2 * n);
+    }
+    if (n < Q_MIN || n > Q_MAX || index < 0 || index >= QUEENS_BANK_COUNT[n]) return NULL;
+    return QUEENS_BANK_DATA[n] + (size_t)index * (size_t)(n * n + n);
+}
+
+int queens_bank_count(int mode, int n)
+{
+    if (n < 0 || n > Q_MAX) return 0;
+    return mode == MODE_DUO ? DUO_BANK_COUNT[n] : QUEENS_BANK_COUNT[n];
+}
+
+/* decodes a stored entry and applies symmetry sym and colour permutation perm */
+static void bank_decode(QBoard *b, int mode, int n, const uint8_t *entry, int sym, const uint8_t *perm)
+{
+    uint8_t sol[Q_MAX], sol2[Q_MAX];
+    if (mode == MODE_DUO) {
+        for (int r = 0; r < n; r++) {
+            sol[r] = entry[n * n + 2 * r];
+            sol2[r] = entry[n * n + 2 * r + 1];
+        }
+        queens_transform_k(b, n, 2, entry, sol, sol2, sym, perm);
+    } else {
+        queens_transform_k(b, n, 1, entry, entry + n * n, NULL, sym, perm);
     }
 }
 
 bool queens_bank_get(QBoard *b, int n, int index)
 {
-    if (n < Q_MIN || n > Q_MAX || index < 0 || index >= QUEENS_BANK_COUNT[n]) return false;
-    const uint8_t *entry = QUEENS_BANK_DATA[n] + (size_t)index * (size_t)(n * n + n);
+    const uint8_t *entry = bank_entry(MODE_NORMAL, n, index);
     uint8_t ident[Q_MAX];
+    if (!entry) return false;
     for (int i = 0; i < n; i++) ident[i] = (uint8_t)i;
-    queens_transform(b, n, entry, entry + n * n, 0, ident);
+    bank_decode(b, MODE_NORMAL, n, entry, 0, ident);
     return true;
 }
 
-bool queens_new_game(QBoard *b, int n, int *last_index)
+bool queens_new_game_mode(QBoard *b, int mode, int n, int *last_index)
 {
-    if (n < Q_MIN || n > Q_MAX) return false;
-    const int count = QUEENS_BANK_COUNT[n];
-    const uint8_t *data = QUEENS_BANK_DATA[n];
-    if (count <= 0 || !data) return false;
+    const int count = queens_bank_count(mode, n);
+    if (count <= 0 || !bank_entry(mode, n, 0)) return false;
 
     int idx = queens_rand(count);
     if (count > 1 && last_index && idx == *last_index) idx = (idx + 1 + queens_rand(count - 1)) % count;
     if (last_index) *last_index = idx;
-
-    const size_t stride = (size_t)(n * n + n);
-    const uint8_t *entry = data + (size_t)idx * stride;
 
     uint8_t perm[Q_MAX];
     for (int i = 0; i < n; i++) perm[i] = (uint8_t)i;
@@ -114,16 +172,23 @@ bool queens_new_game(QBoard *b, int n, int *last_index)
         int j = queens_rand(i + 1);
         uint8_t t = perm[i]; perm[i] = perm[j]; perm[j] = t;
     }
-    queens_transform(b, n, entry, entry + n * n, queens_rand(8), perm);
+    bank_decode(b, mode, n, bank_entry(mode, n, idx), queens_rand(8), perm);
     return true;
+}
+
+bool queens_new_game(QBoard *b, int n, int *last_index)
+{
+    return queens_new_game_mode(b, MODE_NORMAL, n, last_index);
 }
 
 /* ------------------------------------------------------------------ queries */
 
 bool queens_validate(const QBoard *b)
 {
-    const int n = b->n;
+    const int n = b->n, k = kk(b);
     if (n < Q_MIN || n > Q_MAX) return false;
+    if (b->k > 2) return false;
+    if (k == 2 && n < Q_DUO_MIN) return false;
 
     int size[Q_MAX] = {0};
     for (int i = 0; i < n * n; i++) {
@@ -138,16 +203,19 @@ bool queens_validate(const QBoard *b)
         if (region_reach(n, b->region, start, g) != size[g]) return false;
     }
 
-    unsigned cols = 0, regs = 0;
+    int cols[Q_MAX] = {0}, regs[Q_MAX] = {0};
     for (int r = 0; r < n; r++) {
-        int c = b->solution[r];
-        if (c >= n) return false;
-        if (cols & (1u << c)) return false;
-        if (r > 0 && iabs(c - b->solution[r - 1]) <= 1) return false;
-        int g = b->region[r * n + c];
-        if (regs & (1u << g)) return false;
-        cols |= 1u << c;
-        regs |= 1u << g;
+        int c[2] = { b->solution[r], b->solution2[r] };
+        for (int j = 0; j < k; j++) {
+            if (c[j] >= n) return false;
+            if (++cols[c[j]] > k) return false;
+            if (++regs[b->region[r * n + c[j]]] > k) return false;
+            if (r > 0) {
+                const int p[2] = { b->solution[r - 1], b->solution2[r - 1] };
+                for (int q = 0; q < k; q++) if (iabs(c[j] - p[q]) <= 1) return false;
+            }
+        }
+        if (k == 2 && c[1] - c[0] < 2) return false;
     }
     return true;
 }
@@ -159,47 +227,84 @@ int queens_count_hamsters(const QBoard *b)
     return k;
 }
 
-int queens_find_conflicts(const QBoard *b, uint8_t conflict[Q_CELLS])
+static void line_counts(const QBoard *b, int rowc[Q_MAX], int colc[Q_MAX], int regc[Q_MAX])
 {
     const int n = b->n;
-    int list[Q_CELLS], k = 0, bad = 0;
+    memset(rowc, 0, sizeof(int) * Q_MAX);
+    memset(colc, 0, sizeof(int) * Q_MAX);
+    memset(regc, 0, sizeof(int) * Q_MAX);
+    for (int i = 0; i < n * n; i++)
+        if (b->state[i] == CELL_HAMSTER) { rowc[i / n]++; colc[i % n]++; regc[b->region[i]]++; }
+}
+
+static inline bool touching(int n, int a, int b)
+{
+    return a != b && iabs(a / n - b / n) <= 1 && iabs(a % n - b % n) <= 1;
+}
+
+int queens_find_conflicts(const QBoard *b, uint8_t conflict[Q_CELLS])
+{
+    const int n = b->n, k = kk(b);
+    int rowc[Q_MAX], colc[Q_MAX], regc[Q_MAX], list[Q_CELLS], cnt = 0, bad = 0;
     memset(conflict, 0, Q_CELLS);
-    for (int i = 0; i < n * n; i++) if (b->state[i] == CELL_HAMSTER) list[k++] = i;
-    for (int i = 0; i < k; i++)
-        for (int j = i + 1; j < k; j++)
-            if (attacks(n, b->region, list[i], list[j])) conflict[list[i]] = conflict[list[j]] = 1;
-    for (int i = 0; i < k; i++) bad += conflict[list[i]];
+    line_counts(b, rowc, colc, regc);
+    for (int i = 0; i < n * n; i++) if (b->state[i] == CELL_HAMSTER) list[cnt++] = i;
+    for (int x = 0; x < cnt; x++) {
+        const int i = list[x];
+        if (rowc[i / n] > k || colc[i % n] > k || regc[b->region[i]] > k) { conflict[i] = 1; continue; }
+        for (int y = 0; y < cnt; y++)
+            if (touching(n, i, list[y])) { conflict[i] = 1; break; }
+    }
+    for (int x = 0; x < cnt; x++) bad += conflict[list[x]];
     return bad;
 }
 
 bool queens_is_attacked(const QBoard *b, int idx)
 {
-    const int n = b->n;
+    const int n = b->n, k = kk(b);
+    int rowc[Q_MAX], colc[Q_MAX], regc[Q_MAX];
+    line_counts(b, rowc, colc, regc);
+    if (rowc[idx / n] >= k || colc[idx % n] >= k || regc[b->region[idx]] >= k) return true;
     for (int i = 0; i < n * n; i++)
-        if (i != idx && b->state[i] == CELL_HAMSTER && attacks(n, b->region, idx, i)) return true;
+        if (b->state[i] == CELL_HAMSTER && touching(n, idx, i)) return true;
     return false;
 }
 
 bool queens_is_solved(const QBoard *b)
 {
     uint8_t conflict[Q_CELLS];
-    if (queens_count_hamsters(b) != b->n) return false;
+    if (queens_count_hamsters(b) != kk(b) * b->n) return false;
     return queens_find_conflicts(b, conflict) == 0;
 }
 
 int queens_hint(QBoard *b)
 {
-    const int n = b->n;
-    int rows[Q_MAX], nr = 0;
-    for (int r = 0; r < n; r++)
-        if (b->state[r * n + b->solution[r]] != CELL_HAMSTER) rows[nr++] = r;
-    if (nr == 0) return -1;
-
-    int r = rows[queens_rand(nr)];
-    int idx = r * n + b->solution[r];
+    const int n = b->n, k = kk(b);
+    int todo[Q_CELLS], nt = 0;
     for (int i = 0; i < n * n; i++)
-        if (i != idx && b->state[i] == CELL_HAMSTER && attacks(n, b->region, idx, i))
-            b->state[i] = CELL_EMPTY; /* a wrong hamster in the way */
+        if (queens_is_solution(b, i) && b->state[i] != CELL_HAMSTER) todo[nt++] = i;
+    if (nt == 0) return -1;
+
+    const int idx = todo[queens_rand(nt)];
+    const int r = idx / n, c = idx % n, g = b->region[idx];
+
+    /* wrong hamsters in the way: touching it, or filling one of its lines */
+    for (int i = 0; i < n * n; i++)
+        if (i != idx && b->state[i] == CELL_HAMSTER && touching(n, idx, i)) b->state[i] = CELL_EMPTY;
+    for (int line = 0; line < 3; line++) {
+        for (;;) {
+            int held = 0, wrong = -1;
+            for (int i = 0; i < n * n; i++) {
+                if (i == idx || b->state[i] != CELL_HAMSTER) continue;
+                const bool in = line == 0 ? (i / n == r) : line == 1 ? (i % n == c) : (b->region[i] == g);
+                if (!in) continue;
+                held++;
+                if (!queens_is_solution(b, i)) wrong = i;
+            }
+            if (held < k || wrong < 0) break;
+            b->state[wrong] = CELL_EMPTY;
+        }
+    }
     b->state[idx] = CELL_HAMSTER;
     return idx;
 }

@@ -19,15 +19,19 @@
 
 typedef enum {
     ST_TITLE,
+    ST_MODE,
     ST_SIZE,
     ST_GAME,
     ST_PAUSE,
     ST_RESULT,
+    ST_FAILED,
     ST_HELP,
     ST_SETTINGS
 } State;
 
-static const char *size_caption(int n)
+#define MISTAKE_LIMIT 3     /* wrong hamsters before the player is disqualified */
+
+static const char *size_caption(int mode, int n)
 {
     static const char *const ja[Q_MAX + 1] = {
         "", "", "", "", "", "はじめて", "かんたん", "ふつう", "ちょいむず", "むずかしい", "げきむず"
@@ -35,7 +39,18 @@ static const char *size_caption(int n)
     static const char *const en[Q_MAX + 1] = {
         "", "", "", "", "", "Beginner", "Easy", "Normal", "Tricky", "Hard", "Expert"
     };
+    (void)mode;
     return L(ja[n], en[n]);
+}
+
+static const char *mode_name(int mode)
+{
+    return mode == MODE_DUO ? L("デュオモード", "Duo Mode") : L("ノーマルモード", "Normal Mode");
+}
+
+static const char *mode_short(int mode)
+{
+    return mode == MODE_DUO ? L("デュオ", "Duo") : L("ノーマル", "Normal");
 }
 
 static State      g_state = ST_TITLE;
@@ -45,20 +60,29 @@ static int        g_frame;
 static SaveData   g_save;
 static QBoard     g_board;
 static int        g_size = 6;
+static int        g_mode = MODE_NORMAL;   /* mode chosen in the menu / being played */
+static int        g_mistakes;             /* wrong hamsters placed in this game */
+static bool       g_norecord;             /* carried on after being disqualified */
+static bool       g_failed;               /* disqualified; waiting for the player to choose */
+static bool       g_new_streak;
 static int        g_sel = 0;
 static uint16_t   g_hints;
 static uint64_t   g_elapsed_ms, g_last_ms;
 static bool       g_dirty;
 static uint64_t   g_last_save_ms;
 static bool       g_new_best;
-static int        g_last_bank[Q_MAX + 1];
+static int        g_last_bank[MODE_COUNT][Q_MAX + 1];
 
 static int        g_mood, g_mood_timer;
 static char       g_toast[96];
+static bool       g_toast_bad;
 static int        g_toast_timer;
 
 static int        g_menu_cursor;      /* title */
-static int        g_size_cursor;      /* 0..5 = board sizes, 6 = back */
+static int        g_mode_cursor;      /* 0 = normal, 1 = duo, 2 = back */
+static int        g_size_cursor;      /* 0.. = board sizes, last = back */
+static int        g_failed_cursor;
+static int        g_help_page;
 static int        g_pause_cursor;
 static int        g_result_cursor;
 static int        g_set_cursor;       /* settings */
@@ -86,8 +110,18 @@ static void fmt_time(char *out, size_t cap, uint32_t sec)
 static void toast(const char *msg)
 {
     snprintf(g_toast, sizeof(g_toast), "%s", msg);
+    g_toast_bad = false;
     g_toast_timer = 150;
 }
+
+static void toast_bad(const char *msg)
+{
+    toast(msg);
+    g_toast_bad = true;
+}
+
+/* mode of the game on the board */
+static int cur_mode(void) { return g_board.k == 2 ? MODE_DUO : MODE_NORMAL; }
 
 static void set_mood(int mood, int frames)
 {
@@ -168,22 +202,30 @@ static void save_game(void)
     g_save.has_game = 1;
     g_save.elapsed = (uint32_t)(g_elapsed_ms / 1000);
     g_save.hints = g_hints;
+    g_save.mistakes = (uint8_t)g_mistakes;
+    g_save.no_record = g_norecord;
+    g_save.failed = g_failed;
     g_save.board = g_board;
     save_write(&g_save);
     g_dirty = false;
     g_last_save_ms = osGetTime();
 }
 
-static void new_game(int n)
+static void new_game(int mode, int n)
 {
     queens_seed((uint32_t)(osGetTime() ^ svcGetSystemTick()));
-    if (!queens_new_game(&g_board, n, &g_last_bank[n])) return;
+    if (!queens_new_game_mode(&g_board, mode, n, &g_last_bank[mode][n])) return;
+    g_mode = mode;
     g_size = n;
     g_sel = (n / 2) * n + n / 2;
     g_hints = 0;
+    g_mistakes = 0;
+    g_norecord = false;
+    g_failed = false;
     g_elapsed_ms = 0;
     g_last_ms = osGetTime();
     g_new_best = false;
+    g_new_streak = false;
     set_mood(MOOD_NORMAL, 0);
     undo_clear();
     g_state = ST_GAME;
@@ -199,14 +241,24 @@ static void restart_board(void)
 
 static void finish_game(void)
 {
+    const int m = cur_mode();
     uint32_t sec = (uint32_t)(g_elapsed_ms / 1000);
     g_new_best = false;
-    g_save.wins[g_size]++;
-    if (g_hints == 0 && (g_save.best_time[g_size] == 0 || sec < g_save.best_time[g_size])) {
-        g_save.best_time[g_size] = sec ? sec : 1;
-        g_new_best = true;
+    g_new_streak = false;
+    if (!g_norecord) {     /* after a disqualification nothing is recorded */
+        g_save.wins[m][g_size]++;
+        if (g_hints == 0 && (g_save.best_time[m][g_size] == 0 || sec < g_save.best_time[m][g_size])) {
+            g_save.best_time[m][g_size] = sec ? sec : 1;
+            g_new_best = true;
+        }
+        if (g_save.streak[m] < 65535) g_save.streak[m]++;
+        if (g_save.streak[m] > g_save.streak_best[m]) {
+            g_save.streak_best[m] = g_save.streak[m];
+            g_new_streak = g_save.streak[m] > 1;
+        }
     }
     g_save.has_game = 0;
+    g_save.failed = 0;
     save_write(&g_save);
     g_dirty = false;
     set_mood(MOOD_HAPPY, 100000);
@@ -227,20 +279,56 @@ static void after_change(int idx)
     if (queens_is_solved(&g_board)) finish_game();
 }
 
+/* the third wrong hamster ends the run: the streak is lost, the player picks what to do next */
+static void disqualify(void)
+{
+    g_failed = true;
+    g_save.streak[cur_mode()] = 0;
+    g_failed_cursor = 0;
+    set_mood(MOOD_WORRY, 100000);
+    save_game();
+    g_state = ST_FAILED;
+}
+
+/* a hamster was put where the solution has none */
+static void wrong_move(void)
+{
+    set_mood(MOOD_WORRY, 90);
+    if (g_norecord) {
+        toast_bad(L("そこは ちがうよ", "Not there!"));
+        return;
+    }
+    g_mistakes++;
+    char msg[48];
+    snprintf(msg, sizeof(msg), L("ミス! %d / %d", "Mistake! %d / %d"), g_mistakes, MISTAKE_LIMIT);
+    toast_bad(msg);
+    if (g_mistakes >= MISTAKE_LIMIT) disqualify();
+}
+
+/* Sets a cell. A hamster on a wrong cell counts as a mistake and turns into a x instead. */
+static void apply_cell(int idx, int st)
+{
+    undo_push();
+    if (st == CELL_HAMSTER && !queens_is_solution(&g_board, idx)) {
+        g_board.state[idx] = CELL_MARK;
+        g_dirty = true;
+        wrong_move();
+        return;
+    }
+    g_board.state[idx] = (uint8_t)st;
+    after_change(idx);
+}
+
 /* empty -> x -> hamster -> empty */
 static void cycle_cell(int idx)
 {
-    undo_push();
-    g_board.state[idx] = (uint8_t)((g_board.state[idx] + 1) % 3);
-    after_change(idx);
+    apply_cell(idx, (g_board.state[idx] + 1) % 3);
 }
 
 static void set_cell(int idx, int st)
 {
     if (g_board.state[idx] == st) return;
-    undo_push();
-    g_board.state[idx] = (uint8_t)st;
-    after_change(idx);
+    apply_cell(idx, st);
 }
 
 static void do_hint(void)
@@ -272,9 +360,17 @@ static void go_pause(void)
     g_state = ST_PAUSE;
 }
 
+static void enter_mode(void)
+{
+    g_mode_cursor = g_mode;
+    g_state = ST_MODE;
+}
+
 static void enter_size(void)
 {
-    g_size_cursor = (g_size >= Q_MIN && g_size <= Q_MAX) ? g_size - Q_MIN : 0;
+    const int nsz = queens_max_size(g_mode) - queens_min_size(g_mode) + 1;
+    g_size_cursor = g_size - queens_min_size(g_mode);
+    if (g_size_cursor < 0 || g_size_cursor >= nsz) g_size_cursor = 0;
     g_state = ST_SIZE;
 }
 
@@ -400,13 +496,13 @@ static void top_title(void)
 static void top_game(void)
 {
     char buf[64], tm[16];
-    const int n = g_board.n;
+    const int n = g_board.n, k = g_board.k == 2 ? 2 : 1;
     const int placed = queens_count_hamsters(&g_board);
 
     ui_target_top(COL_BG);
     ui_rect(0, 0, TOP_W, 28, COL_BTN);
     ui_text("Hamdoku", 14, 14, 0.55f, COL_WHITE, UI_LEFT);
-    snprintf(buf, sizeof(buf), "%d × %d", n, n);
+    snprintf(buf, sizeof(buf), "%s  %d × %d", mode_short(cur_mode()), n, n);
     ui_text(buf, 386, 14, 0.5f, COL_WHITE, UI_RIGHT);
 
     int mood = g_mood_timer > 0 ? g_mood : MOOD_NORMAL;
@@ -415,75 +511,175 @@ static void top_game(void)
 
     ui_round_rect(190, 40, 194, 112, 12, COL_CELL);
     fmt_time(tm, sizeof(tm), (uint32_t)(g_elapsed_ms / 1000));
-    ui_text(L("タイム", "Time"), 206, 58, 0.42f, COL_TEXT_SOFT, UI_LEFT);
-    ui_text(tm, 370, 70, 1.0f, COL_TEXT, UI_RIGHT);
+    ui_text(L("タイム", "Time"), 206, 56, 0.42f, COL_TEXT_SOFT, UI_LEFT);
+    ui_text(tm, 370, 67, 1.0f, COL_TEXT, UI_RIGHT);
 
-    /* one slot per hamster */
-    ui_text(L("ハムスター", "Hamsters"), 206, 102, 0.42f, COL_TEXT_SOFT, UI_LEFT);
+    /* one slot per hamster (two rows in Duo Mode) */
+    ui_text(L("ハムスター", "Hamsters"), 206, 91, 0.42f, COL_TEXT_SOFT, UI_LEFT);
     {
         float step = 164.0f / (float)n;
         if (step > 22) step = 22;
+        float icon = step * 0.95f;
+        if (k == 2 && icon > 15) icon = 15;
         float x0 = 206 + step / 2;
-        for (int i = 0; i < n; i++) {
-            float cx = x0 + (float)i * step;
-            if (i < placed) ui_hamster_icon(cx, 124, step * 0.95f, false);
-            else ui_circle(cx, 124, step * 0.3f, COL_BG_DARK);
+        for (int i = 0; i < k * n; i++) {
+            float cx = x0 + (float)(i % n) * step;
+            float cy = k == 1 ? 116.0f : 109.0f + (float)(i / n) * 16.0f;
+            if (i < placed) ui_hamster_icon(cx, cy, icon, false);
+            else ui_circle(cx, cy, icon * 0.32f, COL_BG_DARK);
         }
+    }
+
+    /* mistakes (3 and you are out) and hints */
+    if (g_norecord) {
+        ui_text(L("記録なし", "No record"), 206, 143, 0.4f, COL_WRONG, UI_LEFT);
+    } else {
+        const char *lbl = L("ミス", "Misses");
+        ui_text(lbl, 206, 143, 0.4f, COL_TEXT_SOFT, UI_LEFT);
+        float x = 206 + ui_text_width(lbl, 0.4f) + 12;
+        for (int i = 0; i < MISTAKE_LIMIT; i++)
+            ui_circle(x + (float)i * 14, 143, 5, i < g_mistakes ? COL_WRONG : COL_BG_DARK);
     }
     snprintf(buf, sizeof(buf), L("ヒント %u", "Hints %u"), (unsigned)g_hints);
     ui_text(buf, 370, 143, 0.4f, COL_TEXT_SOFT, UI_RIGHT);
 
     /* rules reminder */
     ui_round_rect(14, 160, 372, 38, 10, COL_BG_DARK);
-    ui_text(L("たて・よこ・いろ ごとに ハムスターは 1ぴき!", "One hamster per row, column and colour!"),
-            200, 172, 0.4f, COL_TEXT, UI_CENTER);
+    if (k == 2)
+        ui_text(L("たて・よこ・いろ ごとに ハムスターは 2ひき!", "Two hamsters per row, column and colour!"),
+                200, 172, 0.4f, COL_TEXT, UI_CENTER);
+    else
+        ui_text(L("たて・よこ・いろ ごとに ハムスターは 1ぴき!", "One hamster per row, column and colour!"),
+                200, 172, 0.4f, COL_TEXT, UI_CENTER);
     ui_text(L("ハムスター同士は ななめでも となりあっちゃダメ", "Hamsters can't touch, not even diagonally"),
             200, 188, 0.4f, COL_TEXT, UI_CENTER);
 
-    if (g_toast_timer > 0) banner(206, g_toast, COL_TEXT);
+    if (g_toast_timer > 0) banner(206, g_toast, g_toast_bad ? COL_WRONG : COL_TEXT);
     else top_update_notice(206);
 }
 
 static void top_result(void)
 {
     char buf[96], tm[16];
+    const int m = cur_mode();
     ui_target_top(COL_BG);
     for (int i = 0; i < 14; i++)
         ui_sunflower_seed(20 + i * 28, 24 + (i * 37) % 30 + (g_frame / 3 + i * 13) % 60, 7);
     ui_hamster(100, 130, 52, MOOD_HAPPY, g_frame);
-    ui_text(L("クリア!", "Cleared!"), 292, 56, 1.3f, COL_BTN, UI_CENTER);
+    ui_text(L("クリア!", "Cleared!"), 292, 50, 1.3f, COL_BTN, UI_CENTER);
+    ui_text(mode_name(m), 292, 78, 0.42f, COL_TEXT_SOFT, UI_CENTER);
     fmt_time(tm, sizeof(tm), (uint32_t)(g_elapsed_ms / 1000));
     snprintf(buf, sizeof(buf), L("%d × %d    タイム %s", "%d × %d    Time %s"), g_size, g_size, tm);
     ui_text(buf, 292, 104, 0.5f, COL_TEXT, UI_CENTER);
     snprintf(buf, sizeof(buf), L("ヒント %u 回", "Hints used: %u"), (unsigned)g_hints);
-    ui_text(buf, 292, 130, 0.45f, COL_TEXT, UI_CENTER);
-    if (g_new_best) {
-        ui_text(L("★ ベストタイム こうしん! ★", "★ New best time! ★"), 292, 164, 0.5f, COL_WRONG, UI_CENTER);
-    } else if (g_hints) {
-        ui_text(L("(ヒントを使ったのでベスト記録なし)", "(No best record: hints were used)"), 292, 164, 0.4f, COL_TEXT_SOFT, UI_CENTER);
-    } else if (g_save.best_time[g_size]) {
-        fmt_time(tm, sizeof(tm), g_save.best_time[g_size]);
-        snprintf(buf, sizeof(buf), L("ベスト %s", "Best %s"), tm);
-        ui_text(buf, 292, 164, 0.45f, COL_TEXT_SOFT, UI_CENTER);
+    ui_text(buf, 292, 128, 0.45f, COL_TEXT, UI_CENTER);
+    if (g_norecord) {
+        ui_text(L("(失格したので記録なし)", "(Disqualified: no record)"), 292, 160, 0.42f, COL_WRONG, UI_CENTER);
+        return;
     }
+    if (g_new_best) {
+        ui_text(L("★ ベストタイム こうしん! ★", "★ New best time! ★"), 292, 156, 0.5f, COL_WRONG, UI_CENTER);
+    } else if (g_hints) {
+        ui_text(L("(ヒントを使ったのでベスト記録なし)", "(No best record: hints were used)"), 292, 156, 0.4f, COL_TEXT_SOFT, UI_CENTER);
+    } else if (g_save.best_time[m][g_size]) {
+        fmt_time(tm, sizeof(tm), g_save.best_time[m][g_size]);
+        snprintf(buf, sizeof(buf), L("ベスト %s", "Best %s"), tm);
+        ui_text(buf, 292, 156, 0.45f, COL_TEXT_SOFT, UI_CENTER);
+    }
+    snprintf(buf, sizeof(buf), L("れんぞくクリア %u回 (ベスト %u回)", "Streak: %u (best %u)"),
+             (unsigned)g_save.streak[m], (unsigned)g_save.streak_best[m]);
+    ui_text(buf, 292, 184, 0.45f, COL_TEXT, UI_CENTER);
+    if (g_new_streak)
+        ui_text(L("★ れんぞくクリア しんきろく! ★", "★ New best streak! ★"), 292, 208, 0.42f, COL_WRONG, UI_CENTER);
 }
 
-static void top_simple(const char *title, int mood, const char *line1, const char *line2)
+/* "Streak 3 (best 7)" for a mode */
+static void streak_text(char *out, size_t cap, int mode)
 {
+    snprintf(out, cap, L("れんぞくクリア %u回 (ベスト %u回)", "Streak: %u (best %u)"),
+             (unsigned)g_save.streak[mode], (unsigned)g_save.streak_best[mode]);
+}
+
+static void top_mode(void)
+{
+    char buf[64];
     ui_target_top(COL_BG);
     ui_rect(0, 0, TOP_W, 28, COL_BTN);
-    ui_text(title, 14, 14, 0.55f, COL_WHITE, UI_LEFT);
-    ui_hamster(100, 132, 46, mood, g_frame);
-    if (line1) ui_text(line1, 290, 110, 0.55f, COL_TEXT, UI_CENTER);
-    if (line2) ui_text(line2, 290, 140, 0.42f, COL_TEXT_SOFT, UI_CENTER);
+    ui_text(L("モード", "Mode"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    ui_hamster(56, 132, 38, MOOD_NORMAL, g_frame);
+    ui_round_rect(120, 38, 272, 184, 12, COL_CELL);
+    for (int m = 0; m < MODE_COUNT; m++) {
+        float y = 46 + (float)m * 52;
+        if (g_mode_cursor == m) ui_round_rect(126, y - 2, 260, 48, 8, COL_BG_DARK);
+        ui_text(mode_name(m), 138, y + 12, 0.5f, COL_TEXT, UI_LEFT);
+        streak_text(buf, sizeof(buf), m);
+        ui_text(buf, 138, y + 34, 0.42f, COL_TEXT_SOFT, UI_LEFT);
+    }
+    ui_text_wrapped(L("まちがえて ハムスターをおくと ミス。\n3回で失格! やり直すか、記録なしで\n続けるか えらべるよ。",
+                      "A hamster on a wrong cell is a mistake.\n3 mistakes and you're out: retry, or\ncarry on without a record."),
+                    134, 154, 250, 0.38f, COL_TEXT_SOFT);
+}
+
+static void top_size(void)
+{
+    char buf[64];
+    ui_target_top(COL_BG);
+    ui_rect(0, 0, TOP_W, 28, COL_BTN);
+    ui_text(L("おおきさ", "Size"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    ui_text(mode_name(g_mode), 386, 14, 0.5f, COL_WHITE, UI_RIGHT);
+    ui_hamster(100, 132, 46, MOOD_NORMAL, g_frame);
+    ui_text(L("どの大きさにする?", "Pick a board size"), 290, 100, 0.55f, COL_TEXT, UI_CENTER);
+    ui_text(g_mode == MODE_DUO ? L("デュオモードは 9×9 と 10×10 だけ", "Duo Mode: 9×9 and 10×10 only")
+                               : L("大きいほど むずかしいよ", "Bigger boards are harder"),
+            290, 128, 0.42f, COL_TEXT_SOFT, UI_CENTER);
+    streak_text(buf, sizeof(buf), g_mode);
+    ui_text(buf, 290, 160, 0.45f, COL_TEXT, UI_CENTER);
+}
+
+static void top_failed(void)
+{
+    ui_target_top(COL_BG);
+    ui_rect(0, 0, TOP_W, 28, COL_WRONG);
+    ui_text(L("しっぱい…", "Disqualified"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    ui_hamster(100, 132, 46, MOOD_WORRY, g_frame);
+    ui_text(L("3回まちがえたので 失格です", "3 mistakes: you're out!"), 290, 92, 0.5f, COL_TEXT, UI_CENTER);
+    ui_text(L("れんぞくクリアは 0 になりました", "Your streak was reset to 0."), 290, 124, 0.42f, COL_TEXT_SOFT, UI_CENTER);
+    ui_text_wrapped(L("下の画面で えらんでね。\n・新しい問題で やり直す\n・この問題を 記録なしで続ける",
+                      "Choose on the lower screen:\n- retry with a new puzzle\n- carry on without a record"),
+                    190, 150, 200, 0.38f, COL_TEXT_SOFT);
 }
 
 static void top_help(void)
 {
     QBoard ex;
+    char buf[16];
     ui_target_top(COL_BG);
     ui_rect(0, 0, TOP_W, 28, COL_BTN);
     ui_text(L("あそびかた", "How to Play"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    snprintf(buf, sizeof(buf), "%d / 2", g_help_page + 1);
+    ui_text(buf, 386, 14, 0.45f, COL_WHITE, UI_RIGHT);
+
+    if (g_help_page == 1) {
+        ui_round_rect(14, 38, 372, 190, 12, COL_CELL);
+        ui_text_wrapped(L("【デュオモード】\n"
+                          "たて・よこ・いろ ごとに ハムスターを 2ひき ずつ。\n"
+                          "くっつかないルールは ノーマルと同じ。9×9 と 10×10。\n\n"
+                          "【ミスと失格】\n"
+                          "まちがった場所に ハムスターをおくと ミス(×になります)。\n"
+                          "3回で失格! 新しい問題で やり直すか、記録なしで続けるか えらべます。\n\n"
+                          "【れんぞくクリア】\n"
+                          "失格せずにクリアした回数を、モードごとに記録します。",
+                          "[Duo Mode]\n"
+                          "TWO hamsters in every row, column and colour region.\n"
+                          "They still may not touch. Boards: 9×9 and 10×10.\n\n"
+                          "[Mistakes]\n"
+                          "A hamster on a wrong cell is a mistake (it becomes a ×).\n"
+                          "3 mistakes and you're out: retry with a new puzzle, or carry on without a record.\n\n"
+                          "[Streak]\n"
+                          "Clears in a row without being disqualified are recorded per mode."),
+                        28, 46, 344, 0.37f, COL_TEXT);
+        return;
+    }
 
     /* worked example: the solved 5x5 board */
     if (queens_bank_get(&ex, 5, 0)) {
@@ -568,11 +764,12 @@ static void draw_top(void)
 {
     switch (g_state) {
     case ST_TITLE:  top_title(); break;
-    case ST_SIZE:   top_simple(L("おおきさ", "Size"), MOOD_NORMAL, L("どの大きさにする?", "Pick a board size"),
-                               L("大きいほど むずかしいよ", "Bigger boards are harder")); break;
+    case ST_MODE:   top_mode(); break;
+    case ST_SIZE:   top_size(); break;
     case ST_GAME:
     case ST_PAUSE:  top_game(); break;
     case ST_RESULT: top_result(); break;
+    case ST_FAILED: top_failed(); break;
     case ST_HELP:   top_help(); break;
     case ST_SETTINGS: top_settings(); break;
     }
@@ -598,20 +795,26 @@ static void bottom_title(void)
             g_menu_cursor = i;
             g_tap_used = true;
             switch (i) {
-            case 0: enter_size(); break;
+            case 0: enter_mode(); break;
             case 1:
                 g_board = g_save.board;
                 g_size = g_board.n;
+                g_mode = cur_mode();
                 g_sel = (g_size / 2) * g_size + g_size / 2;
                 g_hints = g_save.hints;
+                g_mistakes = g_save.mistakes;
+                g_norecord = g_save.no_record != 0;
+                g_failed = g_save.failed != 0;
+                g_failed_cursor = 0;
                 g_elapsed_ms = (uint64_t)g_save.elapsed * 1000;
                 g_last_ms = osGetTime();
                 g_new_best = false;
-                set_mood(MOOD_NORMAL, 0);
+                g_new_streak = false;
+                set_mood(g_failed ? MOOD_WORRY : MOOD_NORMAL, g_failed ? 100000 : 0);
                 undo_clear();
-                g_state = ST_GAME;
+                g_state = g_failed ? ST_FAILED : ST_GAME;
                 break;
-            case 2: g_state = ST_HELP; break;
+            case 2: g_help_page = 0; g_state = ST_HELP; break;
             case 3: enter_settings(); break;
             case 4: g_quit = true; break;
             }
@@ -621,42 +824,70 @@ static void bottom_title(void)
     menu_nav(&g_menu_cursor, 5, enabled);
 }
 
+static void bottom_mode(void)
+{
+    ui_target_bottom(COL_BG);
+    menu_nav(&g_mode_cursor, 3, NULL);
+    for (int m = 0; m < MODE_COUNT; m++) {
+        float y = 14 + (float)m * 84;
+        if (g_mode_cursor == m) ui_round_rect(21, y - 3, 278, 76, 12, COL_TEXT);
+        if (button(24, y, 272, 70, "", 0.5f, m == MODE_DUO ? RGB(226, 120, 90) : COL_BTN, COL_WHITE, true) ||
+            key_pick(g_mode_cursor, m, true)) {
+            g_mode = m;
+            enter_size();
+            return;
+        }
+        ui_text(mode_name(m), 160, y + 26, 0.6f, COL_WHITE, UI_CENTER);
+        ui_text(m == MODE_DUO ? L("たて・よこ・いろに 2ひきずつ (9×9 / 10×10)", "2 per row, column, colour (9×9 / 10×10)")
+                              : L("たて・よこ・いろに 1ぴきずつ (5×5〜10×10)", "1 per row, column, colour (5×5 - 10×10)"),
+                160, y + 53, 0.32f, COL_WHITE, UI_CENTER);
+    }
+    if (g_mode_cursor == 2) ui_sunflower_seed(82, 212, 9);
+    if (button(100, 196, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) ||
+        key_pick(g_mode_cursor, 2, true) || (g_down & KEY_B))
+        g_state = ST_TITLE;
+}
+
 static void bottom_size(void)
 {
     char buf[48], tm[16];
+    const int lo = queens_min_size(g_mode), nsz = queens_max_size(g_mode) - lo + 1;
+    const int cols = nsz > 4 ? 2 : 1, back = nsz;
     int c = g_size_cursor;
     ui_target_bottom(COL_BG);
 
-    /* keys: the six sizes form a 2 x 3 grid, "back" is below it */
-    if (g_down_rep & KEY_RIGHT) { if (c < 6 && c % 2 == 0) c++; }
-    if (g_down_rep & KEY_LEFT)  { if (c < 6 && c % 2 == 1) c--; }
-    if (g_down_rep & KEY_DOWN)  { if (c < 4) c += 2; else if (c < 6) c = 6; }
-    if (g_down_rep & KEY_UP)    { if (c == 6) c = 4; else if (c >= 2) c -= 2; }
+    /* keys: the sizes form a grid (2 columns, or one when there are few), "back" is below it */
+    if (g_down_rep & KEY_RIGHT) { if (cols == 2 && c < back && c % 2 == 0 && c + 1 < nsz) c++; }
+    if (g_down_rep & KEY_LEFT)  { if (cols == 2 && c < back && c % 2 == 1) c--; }
+    if (g_down_rep & KEY_DOWN)  { if (c < back) c = (c + cols < nsz) ? c + cols : back; }
+    if (g_down_rep & KEY_UP)    { if (c == back) c = ((nsz - 1) / cols) * cols; else if (c >= cols) c -= cols; }
     g_size_cursor = c;
 
-    for (int i = 0; i < 6; i++) {
-        const int n = Q_MIN + i;
-        float x = 12 + (float)(i % 2) * 156, y = 10 + (float)(i / 2) * 62;
-        Color bg = i < 2 ? COL_GREEN : (i < 4 ? COL_BTN : RGB(226, 120, 90));
-        if (g_size_cursor == i) ui_round_rect(x - 3, y - 3, 154, 60, 11, COL_TEXT);
+    for (int i = 0; i < nsz; i++) {
+        const int n = lo + i;
+        const float w = cols == 2 ? 148.0f : 296.0f;
+        float x = cols == 2 ? 12 + (float)(i % 2) * 156 : 12, y = 10 + (float)(i / cols) * 62;
+        Color bg = g_mode == MODE_DUO ? (i == 0 ? COL_BTN : RGB(226, 120, 90))
+                                      : (i < 2 ? COL_GREEN : (i < 4 ? COL_BTN : RGB(226, 120, 90)));
+        if (g_size_cursor == i) ui_round_rect(x - 3, y - 3, w + 6, 60, 11, COL_TEXT);
         snprintf(buf, sizeof(buf), "%d × %d", n, n);
-        if (button(x, y, 148, 54, "", 0.5f, bg, COL_WHITE, true) || key_pick(g_size_cursor, i, true)) {
-            new_game(n);
+        if (button(x, y, w, 54, "", 0.5f, bg, COL_WHITE, true) || key_pick(g_size_cursor, i, true)) {
+            new_game(g_mode, n);
             return;
         }
-        ui_text(buf, x + 74, y + 18, 0.62f, COL_WHITE, UI_CENTER);
-        if (g_save.best_time[n]) {
-            fmt_time(tm, sizeof(tm), g_save.best_time[n]);
-            snprintf(buf, sizeof(buf), L("%s   ベスト %s", "%s   Best %s"), size_caption(n), tm);
+        ui_text(buf, x + w / 2, y + 18, 0.62f, COL_WHITE, UI_CENTER);
+        if (g_save.best_time[g_mode][n]) {
+            fmt_time(tm, sizeof(tm), g_save.best_time[g_mode][n]);
+            snprintf(buf, sizeof(buf), L("%s   ベスト %s", "%s   Best %s"), size_caption(g_mode, n), tm);
         } else {
-            snprintf(buf, sizeof(buf), "%s", size_caption(n));
+            snprintf(buf, sizeof(buf), "%s", size_caption(g_mode, n));
         }
-        ui_text(buf, x + 74, y + 40, 0.32f, COL_WHITE, UI_CENTER);
+        ui_text(buf, x + w / 2, y + 40, 0.32f, COL_WHITE, UI_CENTER);
     }
-    if (g_size_cursor == 6) ui_sunflower_seed(82, 216, 9);
+    if (g_size_cursor == back) ui_sunflower_seed(82, 216, 9);
     if (button(100, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) ||
-        key_pick(g_size_cursor, 6, true) || (g_down & KEY_B))
-        g_state = ST_TITLE;
+        key_pick(g_size_cursor, back, true) || (g_down & KEY_B))
+        enter_mode();
 }
 
 #define BOARD_AREA 224.0f
@@ -682,7 +913,7 @@ static void bottom_game(void)
 
     /* side panel */
     ui_hamster_icon(246, 22, 22, false);
-    snprintf(buf, sizeof(buf), "%d / %d", queens_count_hamsters(&g_board), n);
+    snprintf(buf, sizeof(buf), "%d / %d", queens_count_hamsters(&g_board), (g_board.k == 2 ? 2 : 1) * n);
     ui_text(buf, 314, 22, 0.45f, COL_TEXT, UI_RIGHT);
 
     if (button(236, 42, 80, 36, L("ヒント", "Hint"), 0.45f, COL_BTN_ALT, COL_TEXT, true)) { do_hint(); if (g_state != ST_GAME) return; }
@@ -739,7 +970,7 @@ static void bottom_pause(void)
         g_last_ms = osGetTime();
         g_state = ST_GAME;
         break;
-    case 2: enter_size(); break;
+    case 2: enter_mode(); break;
     case 3: g_state = ST_TITLE; break;
     }
 }
@@ -748,7 +979,7 @@ static void bottom_result(void)
 {
     QBoard shown = g_board;
     Layout l = board_layout(&shown, 8, 8, 150);
-    const char *labels[3] = { L("もういちど", "Play again"), L("おおきさをえらぶ", "Change size"), L("タイトルへ", "Title") };
+    const char *labels[3] = { L("もういちど", "Play again"), L("モード・おおきさ", "Mode / size"), L("タイトルへ", "Title") };
     static const float scales[3] = { 0.5f, 0.4f, 0.45f };
     int chosen = -1;
 
@@ -768,9 +999,41 @@ static void bottom_result(void)
     if (g_down & KEY_B) chosen = 2;
 
     switch (chosen) {
-    case 0: new_game(g_size); break;
-    case 1: enter_size(); break;
+    case 0: new_game(cur_mode(), g_size); break;
+    case 1: enter_mode(); break;
     case 2: g_state = ST_TITLE; break;
+    }
+}
+
+/* disqualified: retry with a new puzzle, or carry on with this one without a record */
+static void bottom_failed(void)
+{
+    const char *labels[2] = { L("やり直す(新しい問題)", "Retry (new puzzle)"), L("記録なしで続ける", "Continue without record") };
+    int chosen = -1;
+
+    ui_target_bottom(COL_BG);
+    menu_nav(&g_failed_cursor, 2, NULL);
+    for (int i = 0; i < 2; i++) {
+        float y = 24 + (float)i * 62;
+        bool act = button(34, y, 260, 48, labels[i], 0.46f, i == 0 ? COL_BTN : COL_BTN_ALT,
+                          i == 0 ? COL_WHITE : COL_TEXT, true);
+        if (g_failed_cursor == i) ui_sunflower_seed(18, y + 24, 9);
+        if (act) { g_failed_cursor = i; g_tap_used = true; }
+        if (act || key_pick(g_failed_cursor, i, true)) chosen = i;
+    }
+    ui_text_wrapped(L("「記録なし」だと、タイム・クリア数・\nれんぞくクリアは記録されません。",
+                      "With no record, the time, win count and\nstreak are not saved."),
+                    20, 162, 290, 0.36f, COL_TEXT_SOFT);
+
+    if (chosen == 0) {
+        new_game(cur_mode(), g_size);
+    } else if (chosen == 1) {
+        g_norecord = true;
+        g_failed = false;
+        g_last_ms = osGetTime();
+        set_mood(MOOD_NORMAL, 0);
+        g_state = ST_GAME;
+        save_game();
     }
 }
 
@@ -798,7 +1061,12 @@ static void bottom_help(void)
                       "Progress is saved automatically: use \"Continue\"\n"
                       "to resume a game."),
                     14, 36, 296, 0.36f, COL_TEXT);
-    if (button(100, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
+    if (g_down_rep & KEY_RIGHT) g_help_page = 1;
+    if (g_down_rep & KEY_LEFT) g_help_page = 0;
+    if (button(170, 200, 120, 32, g_help_page == 0 ? L("つぎへ >", "Next >") : L("< まえへ", "< Prev"),
+               0.45f, COL_BTN, COL_WHITE, true))
+        g_help_page ^= 1;
+    if (button(30, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
         g_state = ST_TITLE;
 }
 
@@ -873,10 +1141,12 @@ static void draw_bottom(void)
 {
     switch (g_state) {
     case ST_TITLE:  bottom_title(); break;
+    case ST_MODE:   bottom_mode(); break;
     case ST_SIZE:   bottom_size(); break;
     case ST_GAME:   bottom_game(); break;
     case ST_PAUSE:  bottom_pause(); break;
     case ST_RESULT: bottom_result(); break;
+    case ST_FAILED: bottom_failed(); break;
     case ST_HELP:   bottom_help(); break;
     case ST_SETTINGS: bottom_settings(); break;
     }
@@ -920,7 +1190,8 @@ int main(void)
     updater_init();
     save_load(&g_save);
     g_lang = lang_from_pref(g_save.lang);
-    for (int i = 0; i <= Q_MAX; i++) g_last_bank[i] = -1;
+    for (int m = 0; m < MODE_COUNT; m++)
+        for (int i = 0; i <= Q_MAX; i++) g_last_bank[m][i] = -1;
     hidSetRepeatParameters(18, 4);
     g_last_ms = osGetTime();
     g_last_save_ms = g_last_ms;
@@ -952,7 +1223,7 @@ int main(void)
         g_frame++;
     }
 
-    if ((g_state == ST_GAME || g_state == ST_PAUSE) && !queens_is_solved(&g_board)) save_game();
+    if ((g_state == ST_GAME || g_state == ST_PAUSE || g_state == ST_FAILED) && !queens_is_solved(&g_board)) save_game();
     updater_exit();
     ui_exit();
     return 0;

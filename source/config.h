@@ -10,7 +10,9 @@
 #define APP_UNIQUE_ID 0x5A7C1u
 #define APP_TITLE_ID  (0x0004000000000000ULL | ((unsigned long long)APP_UNIQUE_ID << 8))
 
+#ifndef DATA_DIR            /* the tests point it at a temporary folder */
 #define DATA_DIR        "sdmc:/3ds/hamdoku"
+#endif
 #define SAVE_PATH       DATA_DIR "/save.dat"
 #define SAVE_TMP_PATH   DATA_DIR "/save.tmp"
 /* optional one-line file that overrides the compiled-in manifest URL */

@@ -3,7 +3,9 @@
 #include <string.h>
 #include <time.h>
 #include "queens_gen.h"
+#include "duo_solver.h"
 #include "../source/puzzle_bank.h"
+#include "../source/puzzle_bank_duo.h"
 
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
@@ -132,6 +134,90 @@ int main(void)
         d = b;
         for (int i = 0; i < 64; i++) if (d.region[i] == 0) d.region[i] = 1; /* region 0 vanishes */
         CHECK(!queens_validate(&d), "missing region");
+    }
+
+    /* 8. Duo Mode bank: every puzzle valid, unique and logic-solvable, in all 8 orientations */
+    for (int n = Q_DUO_MIN; n <= Q_MAX; n++) {
+        const int count = DUO_BANK_COUNT[n];
+        CHECK(count >= 30, "duo bank for n=%d has only %d puzzles", n, count);
+        for (int i = 0; i < count; i++) {
+            const uint8_t *e = DUO_BANK_DATA[n] + (size_t)i * (n * n + 2 * n);
+            uint8_t sol[Q_MAX], sol2[Q_MAX], perm[Q_MAX];
+            for (int r = 0; r < n; r++) { sol[r] = e[n * n + 2 * r]; sol2[r] = e[n * n + 2 * r + 1]; perm[r] = (uint8_t)r; }
+            for (int k = n - 1; k > 0; k--) { int j = queens_rand(k + 1); uint8_t t = perm[k]; perm[k] = perm[j]; perm[j] = t; }
+            for (int sym = 0; sym < 8; sym++) {
+                QBoard b;
+                queens_transform_k(&b, n, 2, e, sol, sol2, sym, perm);
+                CHECK(b.k == 2 && queens_validate(&b), "duo n=%d #%d sym %d invalid", n, i, sym);
+                uint8_t mask[DUO_MAX_CELLS], alt[DUO_MAX_CELLS];
+                int cells = 0;
+                for (int c = 0; c < n * n; c++) { mask[c] = queens_is_solution(&b, c); cells += mask[c]; }
+                CHECK(cells == 2 * n, "duo n=%d #%d: %d solution cells", n, i, cells);
+                if (sym == 0 || i % 10 == 0) {
+                    CHECK(duo_count_solutions(n, b.region, 3, mask, alt) == 1, "duo n=%d #%d not unique", n, i);
+                    CHECK(duo_logic_solvable(n, b.region), "duo n=%d #%d needs guessing", n, i);
+                }
+                QBoard t = b;
+                uint8_t conf[Q_CELLS];
+                for (int c = 0; c < n * n; c++) if (mask[c]) t.state[c] = CELL_HAMSTER;
+                CHECK(queens_is_solved(&t) && queens_find_conflicts(&t, conf) == 0, "duo n=%d #%d solution not accepted", n, i);
+            }
+        }
+        printf("n=%2d  duo bank: %3d puzzles OK\n", n, count);
+    }
+
+    /* 9. Duo Mode new_game(): valid, never repeats, only 9x9 and 10x10 exist */
+    for (int n = Q_DUO_MIN; n <= Q_MAX; n++) {
+        int last = -1, prev = -2;
+        for (int k = 0; k < 25; k++) {
+            QBoard b;
+            CHECK(queens_new_game_mode(&b, MODE_DUO, n, &last), "duo new_game n=%d", n);
+            CHECK(last != prev, "duo n=%d repeated puzzle index %d", n, last);
+            prev = last;
+            CHECK(b.k == 2 && queens_validate(&b), "duo new_game n=%d invalid", n);
+        }
+    }
+    {
+        QBoard b;
+        CHECK(!queens_new_game_mode(&b, MODE_DUO, 8, NULL) && !queens_new_game_mode(&b, MODE_DUO, 5, NULL), "duo sizes below 9 rejected");
+        CHECK(queens_min_size(MODE_NORMAL) == 5 && queens_min_size(MODE_DUO) == 9, "min sizes");
+    }
+
+    /* 10. Duo Mode rules: two per line are fine, three are not */
+    {
+        QBoard b;
+        queens_new_game_mode(&b, MODE_DUO, 9, NULL);
+        const int n = 9;
+        uint8_t conf[Q_CELLS];
+        /* one hamster: nothing in its row (apart from touching cells) is excluded yet */
+        int r = 4, c1 = b.solution[r], c2 = b.solution2[r];
+        b.state[r * n + c1] = CELL_HAMSTER;
+        CHECK(!queens_is_attacked(&b, r * n + c2), "second hamster of a row is allowed");
+        CHECK(queens_is_attacked(&b, (r + 1) * n + c1), "cell below touches");
+        CHECK(queens_is_attacked(&b, (r - 1) * n + (c1 + 1)), "diagonal touches");
+        b.state[r * n + c2] = CELL_HAMSTER;
+        CHECK(queens_find_conflicts(&b, conf) == 0, "two in a row, apart: no conflict");
+        /* the row is full now: every other cell in it is excluded */
+        int free_col = -1;
+        for (int c = 0; c < n; c++) if (c != c1 && c != c2 && abs(c - c1) > 1 && abs(c - c2) > 1) { free_col = c; break; }
+        if (free_col >= 0) {
+            CHECK(queens_is_attacked(&b, r * n + free_col), "full row excludes the rest");
+            b.state[r * n + free_col] = CELL_HAMSTER;
+            CHECK(queens_find_conflicts(&b, conf) >= 3 && conf[r * n + c1] && conf[r * n + c2] && conf[r * n + free_col],
+                  "three in a row all conflict");
+        }
+        b.state[r * n + free_col] = CELL_EMPTY;
+    }
+
+    /* 11. hints finish a Duo board that also contains wrong hamsters */
+    for (int n = Q_DUO_MIN; n <= Q_MAX; n++) {
+        QBoard b;
+        queens_new_game_mode(&b, MODE_DUO, n, NULL);
+        for (int i = 0; i < n * n; i += 7) b.state[i] = CELL_HAMSTER; /* junk */
+        int guard = 0, placed = 0;
+        while (queens_hint(&b) >= 0 && guard++ < 60) placed++;
+        CHECK(queens_is_solved(&b), "hints should solve duo n=%d", n);
+        CHECK(placed <= 2 * n, "duo n=%d needed %d hints", n, placed);
     }
 
     if (fails) { printf("%d failure(s)\n", fails); return 1; }
