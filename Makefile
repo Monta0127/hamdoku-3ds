@@ -73,7 +73,7 @@ ICON_PNG    := resources/icon.png
 BANNER_PNG  := resources/banner.png
 BANNER_WAV  := resources/banner.wav
 
-.PHONY: all 3dsx cia release test clean assets
+.PHONY: all 3dsx cia release test clean
 
 all: 3dsx
 
@@ -132,9 +132,6 @@ ifeq ($(strip $(UPDATE_BASE_URL)),)
 endif
 	python3 tools/make_update_json.py --cia $(OUT)/$(TARGET).cia --version $(VERSION) \
 	        --url "$(UPDATE_BASE_URL)/$(TARGET).cia" --notes "$(NOTES)" --notes-en "$(NOTES_EN)" -o $(OUT)/update.json
-
-assets:
-	python3 tools/gen_assets.py
 
 test:
 	sh tests/run_tests.sh
