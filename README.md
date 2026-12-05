@@ -95,6 +95,10 @@ make release UPDATE_BASE_URL=https://github.com/Monta0127/hamdoku-3ds/releases/d
 
 GitHub で `v1.1.2` のリリースを作り、`hamdoku.cia` と `update.json` の **2 つを添付**すれば、
 既存の利用者は次回起動時に更新通知を受け取ります（`releases/latest/download/update.json` は常に最新リリースを指します）。
+**バージョンの付け方の注意**: 3DS の AM は、インストール済みと同じ、または古い CIA を `0xC8E083FC`（already exists）で拒否します。
+そのため CIA 内部のタイトルバージョンは VERSION から自動で上がるようにしてあります（`1.M.P` を `M*1024+P` として格納。
+`M ≤ 63`、`P ≤ 15`。現在の makerom は minor ビットを無視するため。FBI では 1.1.3 が「1.0.3」、1.2.0 が「2.0.0」と見えます）。
+`make cia` は `tools/cia_info.py` で格納された値を表示します。ビルド済みの ELF に VERSION が入っていない場合は失敗します。
 `update.json` の `cia_url` はそのバージョンのタグ（`/releases/download/vX.Y.Z/hamdoku.cia`）を指すこと。
 
 ## ファイル構成

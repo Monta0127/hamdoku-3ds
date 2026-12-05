@@ -357,7 +357,9 @@ static bool install_sink(const uint8_t *d, uint32_t n, void *user)
     rc = FSFILE_Write(ic->cia, &written, ic->offset, d, n, 0);
     if (R_FAILED(rc) || written != n) {
         ic->fail_rc = rc;
-        ic->fail_msg = "インストールデータを書き込めません (SDカードの空き容量?)";
+        ic->fail_msg = (rc == (Result)0xC8E083FC)
+            ? "同じ、またはより新しいバージョンがすでにインストールされています"
+            : "インストールデータを書き込めません (SDカードの空き容量?)";
         return false;
     }
     ic->offset += n;

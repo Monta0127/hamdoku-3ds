@@ -30,6 +30,15 @@ APP_TITLE   := ハムドク
 APP_DESC    := ハムスターの数字パズル
 APP_AUTHOR  := HamDoku
 VERSION     := $(strip $(shell cat VERSION))
+# The CIA's title version (TMD) must rise with every release: AM refuses to install the
+# same or an older number (error 0xC8E083FC "already exists"). This makerom ignores the
+# "minor" bits, so VERSION 1.M.P is stored as  M*1024 + P  (M <= 63, P <= 15):
+#   1.1.3 -> 1027,  1.1.15 -> 1039,  1.2.0 -> 2048   (FBI shows them as 1.0.3, 2.0.0 ...)
+# Installed builds up to 1.1.2 carry 1024, so 1.1.3 is the first that can update them.
+VER_MAJOR   := $(word 1,$(subst ., ,$(VERSION)))
+VER_MINOR   := $(word 2,$(subst ., ,$(VERSION)))
+VER_MICRO   := $(word 3,$(subst ., ,$(VERSION)))
+TITLE_VER   := $(shell expr $(VER_MINOR) '*' 1024 + $(VER_MICRO))
 # keep UNIQUE_ID in sync with source/config.h
 UNIQUE_ID   := 0x5A7C1
 
@@ -71,7 +80,8 @@ all: 3dsx
 $(BUILD) $(OUT):
 	@mkdir -p $@
 
-$(BUILD)/%.o: $(SRCDIR)/%.c | $(BUILD)
+# VERSION is a prerequisite because it is compiled in (-DAPP_VERSION)
+$(BUILD)/%.o: $(SRCDIR)/%.c VERSION | $(BUILD)
 	@echo compiling $(notdir $<)
 	@$(CC) $(CFLAGS) -c $< -o $@
 
@@ -97,10 +107,16 @@ $(BUILD)/banner.bnr: $(BANNER_PNG) $(BANNER_WAV) | $(BUILD)
 
 cia: $(OUT)/$(TARGET).cia
 
-$(OUT)/$(TARGET).cia: $(BUILD)/$(TARGET).elf $(RSF) $(BUILD)/icon.icn $(BUILD)/banner.bnr | $(OUT)
+$(OUT)/$(TARGET).cia: $(BUILD)/$(TARGET).elf $(RSF) $(BUILD)/icon.icn $(BUILD)/banner.bnr VERSION | $(OUT)
+	@test $(VER_MAJOR) -eq 1 -a $(VER_MINOR) -le 63 -a $(VER_MICRO) -le 15 || \
+	    { echo "VERSION $(VERSION) must be 1.M.P with M <= 63 and P <= 15 (CIA title version)"; exit 1; }
+	@grep -aq "HamDoku-3DS/$(VERSION)" $(BUILD)/$(TARGET).elf || \
+	    { echo "build/$(TARGET).elf does not contain version $(VERSION) - run: make clean"; exit 1; }
 	$(MAKEROM) -f cia -o $@ -elf $(BUILD)/$(TARGET).elf -rsf $(RSF) -target t -exefslogo \
 	        -icon $(BUILD)/icon.icn -banner $(BUILD)/banner.bnr \
+	        -ver $(TITLE_VER) \
 	        -DAPP_UNIQUE_ID=$(UNIQUE_ID) -DAPP_PRODUCT_CODE=CTR-P-HDKU
+	@python3 tools/cia_info.py $@
 	@echo built ... $@
 
 # Signed update manifest (see README "アップデートの配信")
