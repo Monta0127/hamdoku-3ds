@@ -140,12 +140,13 @@ int manifest_parse(const char *json, size_t len, UpdateManifest *out)
         if (p >= end) return -1;
 
         if (!strcmp(key, "version") || !strcmp(key, "cia_url") || !strcmp(key, "sha256") ||
-            !strcmp(key, "notes") || !strcmp(key, "sig")) {
+            !strcmp(key, "notes") || !strcmp(key, "notes_en") || !strcmp(key, "sig")) {
             char *dst; size_t cap; int flag = 0;
             if (!strcmp(key, "version"))      { dst = out->version; cap = sizeof(out->version); flag = H_VER; }
             else if (!strcmp(key, "cia_url")) { dst = out->url;     cap = sizeof(out->url);     flag = H_URL; }
             else if (!strcmp(key, "sha256"))  { dst = out->sha256;  cap = sizeof(out->sha256);  flag = H_SHA; }
             else if (!strcmp(key, "sig"))     { dst = out->sig;     cap = sizeof(out->sig);     flag = H_SIG; }
+            else if (!strcmp(key, "notes_en")) { dst = out->notes_en; cap = sizeof(out->notes_en); }
             else                              { dst = out->notes;   cap = sizeof(out->notes); }
             p = parse_string(p, end, dst, cap);
             if (!p) return -1;

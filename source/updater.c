@@ -1,5 +1,6 @@
 #include "updater.h"
 #include "config.h"
+#include "lang.h"
 #include "manifest.h"
 #include "pubkey.h"
 #include "sha.h"
@@ -37,15 +38,53 @@ static void set_state(UpdState s)
     LightLock_Unlock(&g_lock);
 }
 
-static void set_error(const char *msg, Result rc)
+static void set_error(UpdErr err, Result rc, const char *detail)
 {
     LightLock_Lock(&g_lock);
-    if (rc)
-        snprintf(g_info.error, sizeof(g_info.error), "%s (0x%08lX)", msg, (unsigned long)rc);
-    else
-        snprintf(g_info.error, sizeof(g_info.error), "%s", msg);
+    g_info.err = err;
+    g_info.err_code = (uint32_t)rc;
+    snprintf(g_info.err_detail, sizeof(g_info.err_detail), "%s", detail ? detail : "");
     g_info.state = UPD_ERROR;
     LightLock_Unlock(&g_lock);
+}
+
+void updater_error_text(const UpdInfo *u, char *out, size_t cap)
+{
+    char tail[32] = "";
+    const char *m = "";
+    switch (u->err) {
+    case UE_NO_MEMORY:  m = L("メモリ不足です", "Out of memory."); break;
+    case UE_HTTP_STATUS:
+        snprintf(out, cap, L("サーバーがエラーを返しました (HTTP %lu)", "The server returned an error (HTTP %lu)."),
+                 (unsigned long)u->err_code);
+        return;
+    case UE_ABORTED:    m = L("中止しました", "Cancelled."); break;
+    case UE_NETWORK:
+        snprintf(out, cap, L("サーバーに接続できません。Wi-Fiを確認してください\n[%s]",
+                             "Cannot reach the server. Please check your Wi-Fi.\n[%s]"), u->err_detail);
+        return;
+    case UE_BAD_MANIFEST:  m = L("更新情報の形式が正しくありません", "The update information is malformed."); break;
+    case UE_BAD_SIGNATURE: m = L("更新情報の署名を確認できません。更新を中止しました",
+                                 "The update signature could not be verified. Update cancelled."); break;
+    case UE_AM_INIT:    m = L("インストーラー(am)を利用できません", "The system installer (AM) is unavailable."); break;
+    case UE_AM_START:   m = L("インストーラーを開始できません", "Could not start the installer."); break;
+    case UE_TOO_BIG:    m = L("ファイルが想定より大きいため中止しました", "The download is larger than expected. Cancelled."); break;
+    case UE_WRITE:      m = L("インストールデータを書き込めません (SDカードの空き容量?)",
+                              "Could not write the install data (is the SD card full?)."); break;
+    case UE_ALREADY_INSTALLED:
+                        m = L("同じ、またはより新しいバージョンがすでにインストールされています",
+                              "The same or a newer version is already installed."); break;
+    case UE_EMPTY:      m = L("ダウンロードしたデータが空です", "The downloaded data is empty."); break;
+    case UE_SIZE_MISMATCH: m = L("ファイルサイズが更新情報と一致しません", "The file size does not match the update information."); break;
+    case UE_HASH_MISMATCH: m = L("ダウンロードの検証(SHA-256)に失敗しました。何もインストールしていません",
+                                 "Download verification (SHA-256) failed. Nothing was installed."); break;
+    case UE_FINISH:     m = L("インストールに失敗しました", "Installation failed."); break;
+    case UE_THREAD:     m = L("通信スレッドを作成できません", "Could not start the network thread."); break;
+    case UE_NO_HTTP:    m = L("通信機能を初期化できません", "Could not initialise networking."); break;
+    case UE_NONE:       break;
+    }
+    if (u->err_code) snprintf(tail, sizeof(tail), " (0x%08lX)", (unsigned long)u->err_code);
+    snprintf(out, cap, "%s%s", m, tail);
 }
 
 static void set_progress(uint32_t done, uint32_t total)
@@ -137,7 +176,7 @@ static Result http_fetch(const char *start_url, bool insecure, SinkFn sink, void
 
         if (insecure) httpcSetSSLOpt(&ctx, SSLCOPT_DisableVerify);
         httpcSetKeepAlive(&ctx, HTTPC_KEEPALIVE_DISABLED);
-        httpcAddRequestHeaderField(&ctx, "User-Agent", "HamDoku-3DS/" APP_VERSION);
+        httpcAddRequestHeaderField(&ctx, "User-Agent", "Hamdoku-3DS/" APP_VERSION);
 
         rc = httpcBeginRequest(&ctx);
         if (R_SUCCEEDED(rc)) rc = httpcGetResponseStatusCode(&ctx, &status);
@@ -216,7 +255,7 @@ static Result http_get(const char *url, SinkFn sink, void *user, u32 *status_out
     g_httpc_rc = 0;
 
     if (g_tls_up) {
-        int t = tls_http_get(url, "HamDoku-3DS/" APP_VERSION, sink, user, status_out, &g_cancel,
+        int t = tls_http_get(url, "Hamdoku-3DS/" APP_VERSION, sink, user, status_out, &g_cancel,
                              &g_http_bytes, g_tls_diag, sizeof(g_tls_diag));
         if (t == TLS_OK) return 0;
         if (t == TLS_ERR_BAD_STATUS) return ERR_BAD_STATUS;
@@ -258,20 +297,17 @@ static bool mem_sink(const uint8_t *d, uint32_t n, void *user)
 static void explain_http_error(Result rc, u32 status)
 {
     if (rc == ERR_BAD_STATUS) {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "サーバーがエラーを返しました (HTTP %lu)", (unsigned long)status);
-        set_error(msg, 0);
+        set_error(UE_HTTP_STATUS, (Result)status, NULL);
     } else if (rc == ERR_ABORTED) {
-        set_error("中止しました", 0);
+        set_error(UE_ABORTED, 0, NULL);
     } else {
-        char msg[200];
-        const char *base = "サーバーに接続できません。Wi-Fiを確認してください";
+        char detail[120];
         const char *tls = g_tls_diag[0] ? g_tls_diag : "-";
         if (g_httpc_rc)
-            snprintf(msg, sizeof(msg), "%s\n[%s / httpc 0x%08lX]", base, tls, (unsigned long)g_httpc_rc);
+            snprintf(detail, sizeof(detail), "%s / httpc 0x%08lX", tls, (unsigned long)g_httpc_rc);
         else
-            snprintf(msg, sizeof(msg), "%s\n[%s]", base, tls);
-        set_error(msg, 0);
+            snprintf(detail, sizeof(detail), "%s", tls);
+        set_error(UE_NETWORK, 0, detail);
     }
 }
 
@@ -282,7 +318,7 @@ static void check_worker(void *arg)
     MemSink ms = { malloc(MANIFEST_MAX + 1), 0 };
     u32 status = 0;
 
-    if (!ms.data) { set_error("メモリ不足です", 0); goto done; }
+    if (!ms.data) { set_error(UE_NO_MEMORY, 0, NULL); goto done; }
     manifest_url(url, sizeof(url));
     if (!updater_configured()) { set_state(UPD_NOT_CONFIGURED); goto done; }
 
@@ -293,11 +329,11 @@ static void check_worker(void *arg)
 
     UpdateManifest m;
     if (manifest_parse(ms.data, ms.len, &m) != 0) {
-        set_error("更新情報の形式が正しくありません", 0);
+        set_error(UE_BAD_MANIFEST, 0, NULL);
         goto done;
     }
     if (!manifest_verify(&m, UPDATE_PUBKEY)) {
-        set_error("更新情報の署名を確認できません。更新を中止しました", 0);
+        set_error(UE_BAD_SIGNATURE, 0, NULL);
         goto done;
     }
 
@@ -306,6 +342,7 @@ static void check_worker(void *arg)
         LightLock_Lock(&g_lock);
         snprintf(g_info.latest, sizeof(g_info.latest), "%s", m.version);
         snprintf(g_info.notes, sizeof(g_info.notes), "%s", m.notes);
+        snprintf(g_info.notes_en, sizeof(g_info.notes_en), "%s", m.notes_en);
         g_info.total = m.size;
         g_info.downloaded = 0;
         g_info.state = UPD_AVAILABLE;
@@ -329,7 +366,7 @@ typedef struct {
     uint64_t offset;
     Sha256   sha;
     Result   fail_rc;
-    const char *fail_msg;
+    UpdErr   fail_err;
 } InstallCtx;
 
 static bool install_sink(const uint8_t *d, uint32_t n, void *user)
@@ -342,7 +379,7 @@ static bool install_sink(const uint8_t *d, uint32_t n, void *user)
         rc = AM_StartCiaInstall(MEDIATYPE_SD, &ic->cia);
         if (R_FAILED(rc)) {
             ic->fail_rc = rc;
-            ic->fail_msg = "インストーラーを開始できません";
+            ic->fail_err = UE_AM_START;
             return false;
         }
         ic->started = true;
@@ -350,16 +387,14 @@ static bool install_sink(const uint8_t *d, uint32_t n, void *user)
         set_state(UPD_DOWNLOADING);
     }
     if (ic->offset + n > g_manifest.size) {
-        ic->fail_msg = "ファイルが想定より大きいため中止しました";
+        ic->fail_err = UE_TOO_BIG;
         return false;
     }
     sha256_update(&ic->sha, d, n);
     rc = FSFILE_Write(ic->cia, &written, ic->offset, d, n, 0);
     if (R_FAILED(rc) || written != n) {
         ic->fail_rc = rc;
-        ic->fail_msg = (rc == (Result)0xC8E083FC)
-            ? "同じ、またはより新しいバージョンがすでにインストールされています"
-            : "インストールデータを書き込めません (SDカードの空き容量?)";
+        ic->fail_err = (rc == (Result)0xC8E083FC) ? UE_ALREADY_INSTALLED : UE_WRITE;
         return false;
     }
     ic->offset += n;
@@ -380,7 +415,7 @@ static void install_worker(void *arg)
 
     rc = amInit();
     if (R_FAILED(rc)) {
-        set_error("インストーラー(am)を利用できません", rc);
+        set_error(UE_AM_INIT, rc, NULL);
         goto done;
     }
     am_up = true;
@@ -388,16 +423,16 @@ static void install_worker(void *arg)
     rc = http_get(g_manifest.url, install_sink, &ic, &status);
     if (R_FAILED(rc)) {
         if (ic.started) AM_CancelCIAInstall(ic.cia);
-        if (ic.fail_msg) set_error(ic.fail_msg, ic.fail_rc);
+        if (ic.fail_err) set_error(ic.fail_err, ic.fail_rc, NULL);
         else explain_http_error(rc, status);
         goto done;
     }
-    if (!ic.started) { set_error("ダウンロードしたデータが空です", 0); goto done; }
+    if (!ic.started) { set_error(UE_EMPTY, 0, NULL); goto done; }
 
     set_state(UPD_VERIFYING);
     if (ic.offset != g_manifest.size) {
         AM_CancelCIAInstall(ic.cia);
-        set_error("ファイルサイズが更新情報と一致しません", 0);
+        set_error(UE_SIZE_MISMATCH, 0, NULL);
         goto done;
     }
     {
@@ -407,7 +442,7 @@ static void install_worker(void *arg)
         sha256_to_hex(digest, hex);
         if (strcmp(hex, g_manifest.sha256) != 0) {
             AM_CancelCIAInstall(ic.cia);
-            set_error("ダウンロードの検証(SHA-256)に失敗しました。何もインストールしていません", 0);
+            set_error(UE_HASH_MISMATCH, 0, NULL);
             goto done;
         }
     }
@@ -415,7 +450,7 @@ static void install_worker(void *arg)
     set_state(UPD_INSTALLING);
     rc = AM_FinishCiaInstall(ic.cia);
     if (R_FAILED(rc)) {
-        set_error("インストールに失敗しました", rc);
+        set_error(UE_FINISH, rc, NULL);
         goto done;
     }
     set_state(UPD_DONE);
@@ -444,14 +479,14 @@ static void start_worker(ThreadFunc fn)
     }
     if (!g_thread) {
         g_busy = false;
-        set_error("通信スレッドを作成できません", 0);
+        set_error(UE_THREAD, 0, NULL);
     }
 }
 
 void updater_check(void)
 {
     if (g_busy) return;
-    if (!g_http_up) { set_error("通信機能を初期化できません", 0); return; }
+    if (!g_http_up) { set_error(UE_NO_HTTP, 0, NULL); return; }
     if (!updater_configured()) { set_state(UPD_NOT_CONFIGURED); return; }
     set_state(UPD_CHECKING);
     start_worker(check_worker);

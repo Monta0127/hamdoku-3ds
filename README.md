@@ -1,4 +1,6 @@
-# ハムドク (HamDoku) — 3DS 用ハムスター Queens パズル
+# Hamdoku — 3DS 用ハムスター Queens パズル
+
+日本語 | [English](README.en.md)
 
 CFW 環境の 3DS に **CIA でインストール**して遊ぶパズルゲームです（Meowdoku / LinkedIn Queens と同じルール）。
 **アプリ自動更新**（署名付き・SHA-256 検証つき）を内蔵しています。
@@ -18,6 +20,9 @@ CFW 環境の 3DS に **CIA でインストール**して遊ぶパズルゲー�
 | B / X | 消す / × をつける・はずす |
 | Y / L / R | ヒント / もどす / じどう×（ひかえめな目印）ON・OFF |
 | START | メニュー |
+
+言語（日本語 / English）は **タイトル > 設定** で切り替えられます。初回はゲーム機の言語設定に合わせます（日本語以外は English）。
+ゲーム名は常に「Hamdoku」です。
 
 セーブデータ: `sdmc:/3ds/hamdoku/save.dat`
 
@@ -57,7 +62,7 @@ make test       # PC 上の単体テスト（3DS ツールチェーン不要）
 ```
 起動 ─► update.json を取得(HTTPS) ─► Ed25519 署名を検証 ─► 新しければ「NEW」表示
                                                          │
-                       アップデート画面で「インストールする」
+                       設定画面で「インストールする」
                                                          ▼
    .cia をダウンロードしながら 3DS のインストーラ(AM)へ直接書き込み＋SHA-256 計算
         サイズ・SHA-256 が署名済み update.json と一致したときだけ確定 ─► 「再起動する」
@@ -70,7 +75,7 @@ make test       # PC 上の単体テスト（3DS ツールチェーン不要）
 - **安全性**: 更新情報 `update.json` は開発者の秘密鍵で署名されており、アプリ内の公開鍵 (`source/pubkey.h`) で検証します。
   署名が合わない／ハッシュが合わない場合は何もインストールしません。そのため、3DS の証明書ストアに
   GitHub のルート証明書がなく TLS 検証に失敗する場合でも、検証なし接続へフォールバックして問題ありません（内容は署名で保護）。
-- 起動時の自動チェックは アップデート画面で ON/OFF できます。通信は別スレッドで、ゲームは止まりません。
+- 起動時の自動チェックは **設定**画面（タイトル > 設定）で ON/OFF できます。通信は別スレッドで、ゲームは止まりません。
 - インストール中は HOME ボタン／スリープを無効化します。
 - 3DSX（Homebrew Launcher）起動時はチェックのみ可能で、インストールは CIA 版でのみ行えます。
 
@@ -89,7 +94,7 @@ make test       # PC 上の単体テスト（3DS ツールチェーン不要）
 
 ```bash
 echo 1.1.2 > VERSION
-make release UPDATE_BASE_URL=https://github.com/Monta0127/hamdoku-3ds/releases/download/v1.1.2 NOTES="更新内容"
+make release UPDATE_BASE_URL=https://github.com/Monta0127/hamdoku-3ds/releases/download/v1.1.2 NOTES="更新内容" NOTES_EN="What changed"
 # → out/hamdoku.cia と、署名済みの out/update.json ができる
 ```
 
@@ -106,10 +111,12 @@ GitHub で `v1.1.2` のリリースを作り、`hamdoku.cia` と `update.json` �
 ```
 source/main.c       ゲーム本体・画面
 source/queens.c     盤面ルール判定・ヒント・パズルバンク（source/puzzle_bank.h は tools/gen_bank.sh で生成）
-source/updater.c    HTTPS 取得・AM への CIA ストリーミングインストール
+source/updater.c    更新の確認・AM への CIA ストリーミングインストール（エラー文は言語別）
+source/tlsget.c     mbedtls による HTTPS 取得（GitHub に接続するため）
 source/manifest.c   update.json 解析・署名検証・バージョン比較
 source/ed25519.c, sha.c   署名検証 / SHA-256・512
 source/ui.c         citro2d 描画・ハムスター
+source/lang.c       UI 言語（日本語 / English）。文言は main.c の L("日本語", "English") で切り替え
 resources/          app.rsf, アイコン, バナー（tools/gen_assets.py で再生成可）
 tools/              keygen.py, make_update_json.py, ed25519_ref.py, gen_assets.py
 tests/              PC 上で動く単体テスト（make test）

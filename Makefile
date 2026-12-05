@@ -1,9 +1,9 @@
 #---------------------------------------------------------------------------------
-# ハムドク (HamDoku) - Nintendo 3DS
+# Hamdoku - Nintendo 3DS
 #
 #   make          -> out/hamdoku.3dsx   (Homebrew Launcher)
 #   make cia      -> out/hamdoku.cia    (installable with FBI etc.; needs makerom + bannertool)
-#   make release  -> cia + signed out/update.json   (needs UPDATE_BASE_URL, see README)
+#   make release  -> cia + signed out/update.json   (needs UPDATE_BASE_URL; NOTES / NOTES_EN = release notes ja / en)
 #   make test     -> host-side unit tests (no 3DS toolchain required)
 #   make clean
 #
@@ -26,9 +26,12 @@ MAKEROM     := $(firstword $(wildcard $(CURDIR)/tools/bin/makerom) makerom)
 BANNERTOOL  := $(firstword $(wildcard $(CURDIR)/tools/bin/bannertool) bannertool)
 
 TARGET      := hamdoku
-APP_TITLE   := ハムドク
-APP_DESC    := ハムスターの数字パズル
-APP_AUTHOR  := HamDoku
+# The name is fixed to "Hamdoku" in every language. The description is English, and
+# tools/patch_smdh.py puts a Japanese one into the Japanese slot of the SMDH.
+APP_TITLE   := Hamdoku
+APP_DESC    := Hamster Queens puzzle
+APP_DESC_JA := ハムスターならべパズル
+APP_AUTHOR  := Hamdoku
 VERSION     := $(strip $(shell cat VERSION))
 # The CIA's title version (TMD) must rise with every release: AM refuses to install the
 # same or an older number (error 0xC8E083FC "already exists"). This makerom ignores the
@@ -89,8 +92,9 @@ $(BUILD)/$(TARGET).elf: $(OBJECTS)
 	@echo linking $(notdir $@)
 	@$(CC) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
 
-$(BUILD)/$(TARGET).smdh: $(ICON_PNG) Makefile VERSION | $(BUILD)
+$(BUILD)/$(TARGET).smdh: $(ICON_PNG) Makefile VERSION tools/patch_smdh.py | $(BUILD)
 	@$(SMDHTOOL) --create "$(APP_TITLE)" "$(APP_DESC) v$(VERSION)" "$(APP_AUTHOR)" $(ICON_PNG) $@
+	@python3 tools/patch_smdh.py $@ "$(APP_TITLE)" "$(APP_DESC_JA) v$(VERSION)" "$(APP_AUTHOR)"
 
 $(OUT)/$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh | $(OUT)
 	@$(TOOL3DSX) $< $@ --smdh=$(BUILD)/$(TARGET).smdh
@@ -99,8 +103,9 @@ $(OUT)/$(TARGET).3dsx: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).smdh | $(OUT)
 #---------------------------------------------------------------------------------
 # CIA
 #---------------------------------------------------------------------------------
-$(BUILD)/icon.icn: $(ICON_PNG) Makefile VERSION | $(BUILD)
+$(BUILD)/icon.icn: $(ICON_PNG) Makefile VERSION tools/patch_smdh.py | $(BUILD)
 	$(BANNERTOOL) makesmdh -s "$(APP_TITLE)" -l "$(APP_DESC)" -p "$(APP_AUTHOR)" -i $(ICON_PNG) -o $@
+	@python3 tools/patch_smdh.py $@ "$(APP_TITLE)" "$(APP_DESC_JA)" "$(APP_AUTHOR)"
 
 $(BUILD)/banner.bnr: $(BANNER_PNG) $(BANNER_WAV) | $(BUILD)
 	$(BANNERTOOL) makebanner -i $(BANNER_PNG) -a $(BANNER_WAV) -o $@
@@ -110,7 +115,7 @@ cia: $(OUT)/$(TARGET).cia
 $(OUT)/$(TARGET).cia: $(BUILD)/$(TARGET).elf $(RSF) $(BUILD)/icon.icn $(BUILD)/banner.bnr VERSION | $(OUT)
 	@test $(VER_MAJOR) -eq 1 -a $(VER_MINOR) -le 63 -a $(VER_MICRO) -le 15 || \
 	    { echo "VERSION $(VERSION) must be 1.M.P with M <= 63 and P <= 15 (CIA title version)"; exit 1; }
-	@grep -aq "HamDoku-3DS/$(VERSION)" $(BUILD)/$(TARGET).elf || \
+	@grep -aq "Hamdoku-3DS/$(VERSION)" $(BUILD)/$(TARGET).elf || \
 	    { echo "build/$(TARGET).elf does not contain version $(VERSION) - run: make clean"; exit 1; }
 	$(MAKEROM) -f cia -o $@ -elf $(BUILD)/$(TARGET).elf -rsf $(RSF) -target t -exefslogo \
 	        -icon $(BUILD)/icon.icn -banner $(BUILD)/banner.bnr \
@@ -126,7 +131,7 @@ ifeq ($(strip $(UPDATE_BASE_URL)),)
 	$(error "UPDATE_BASE_URL is empty. e.g. make release UPDATE_BASE_URL=https://github.com/USER/REPO/releases/download/v$(VERSION)")
 endif
 	python3 tools/make_update_json.py --cia $(OUT)/$(TARGET).cia --version $(VERSION) \
-	        --url "$(UPDATE_BASE_URL)/$(TARGET).cia" --notes "$(NOTES)" -o $(OUT)/update.json
+	        --url "$(UPDATE_BASE_URL)/$(TARGET).cia" --notes "$(NOTES)" --notes-en "$(NOTES_EN)" -o $(OUT)/update.json
 
 assets:
 	python3 tools/gen_assets.py

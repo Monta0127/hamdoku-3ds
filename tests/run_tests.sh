@@ -17,7 +17,7 @@ $CC $CFLAGS -o "$OUT/crypto" test_crypto.c ../source/sha.c ../source/ed25519.c
 # signed manifest produced by the real release tool
 head -c 12345 /dev/urandom > "$OUT/fake.cia"
 python3 ../tools/make_update_json.py --cia "$OUT/fake.cia" --version 9.9.9 \
-    --url https://example.invalid/hamdoku.cia --notes "ハムスターが増えた\n2行目" -o "$OUT/update.json" >/dev/null
+    --url https://example.invalid/hamdoku.cia --notes "ハムスターが増えた\n2行目" --notes-en "More hamsters\nline 2" -o "$OUT/update.json" >/dev/null
 # the test expects size 1234567: patch size AND re-sign using the same tool path
 python3 - "$OUT" <<'PY'
 import sys, os, json, hashlib
@@ -27,6 +27,7 @@ out = sys.argv[1]
 d = json.load(open(os.path.join(out, "update.json"), encoding="utf-8"))
 d["size"] = 1234567
 d["notes"] = "ハムスターが増えた\n2行目"
+d["notes_en"] = "More hamsters\nline 2"
 seed = bytes.fromhex(open("../keys/update_signing.key").read().strip())
 d["sig"] = ed.sign(seed, ("hamdoku|%s|%s|%d" % (d["version"], d["sha256"], d["size"])).encode()).hex()
 json.dump(d, open(os.path.join(out, "update.json"), "w", encoding="utf-8"), ensure_ascii=True, indent=1)

@@ -29,17 +29,23 @@ void updater_check(void) {}
 void updater_install(void) {}
 void updater_cancel(void) {}
 void updater_get(UpdInfo *o) { *o = g_upd; }
+void updater_error_text(const UpdInfo *u, char *out, size_t cap)
+{
+    snprintf(out, cap, L("サーバーに接続できません。Wi-Fiを確認してください\n[%s]",
+                         "Cannot reach the server. Please check your Wi-Fi.\n[%s]"), u->err_detail);
+}
 void save_defaults(SaveData *s) { memset(s, 0, sizeof(*s)); }
 bool save_load(SaveData *s) { save_defaults(s); return false; }
 bool save_write(const SaveData *s) { (void)s; return true; }
 void save_ensure_dir(void) {}
 
 static const char *OUT;
+static const char *PFX = "";
 static void shot(const char *name, bool top)
 {
     char path[512];
     if (top) draw_top(); else draw_bottom();
-    snprintf(path, sizeof(path), "%s/%s_%s.svg", OUT, name, top ? "top" : "bottom");
+    snprintf(path, sizeof(path), "%s/%s%s_%s.svg", OUT, PFX, name, top ? "top" : "bottom");
     mock_save(path);
 }
 static void both(const char *name)
@@ -49,13 +55,14 @@ static void both(const char *name)
     shot(name, true);
 }
 
-int main(int argc, char **argv)
+static void scenes(void)
 {
-    OUT = argc > 1 ? argv[1] : ".";
     queens_seed(7);
     memset(&g_save, 0, sizeof(g_save));
     for (int i = 0; i <= Q_MAX; i++) g_last_bank[i] = -1;
     g_save.best_time[6] = 83; g_save.best_time[8] = 305;
+    memset(&g_upd, 0, sizeof(g_upd));
+    g_toast_timer = 0;
 
     g_state = ST_TITLE; g_save.has_game = 1; both("01_title");
     g_state = ST_SIZE; both("02_size");
@@ -84,6 +91,19 @@ int main(int argc, char **argv)
     g_state = ST_HELP; both("08_help");
     memset(&g_upd, 0, sizeof(g_upd)); g_upd.state = UPD_DOWNLOADING; g_upd.downloaded = 120000; g_upd.total = 243136;
     g_upd.can_install = true; strcpy(g_upd.latest, "1.2.0");
-    g_state = ST_UPDATE; both("09_update");
+    g_state = ST_SETTINGS; both("09_settings_downloading");
+    memset(&g_upd, 0, sizeof(g_upd)); g_upd.state = UPD_AVAILABLE; g_upd.can_install = true; strcpy(g_upd.latest, "1.2.0");
+    strcpy(g_upd.notes, "言語切り替えを追加しました。"); strcpy(g_upd.notes_en, "Added a language switch.");
+    both("10_settings_available");
+    memset(&g_upd, 0, sizeof(g_upd)); g_upd.state = UPD_ERROR; g_upd.err = UE_NETWORK;
+    strcpy(g_upd.err_detail, "handshake -0x7780 / httpc 0xD8A0A03C"); both("11_settings_error");
+    g_state = ST_TITLE; g_upd.state = UPD_AVAILABLE; g_upd.can_install = true; strcpy(g_upd.latest, "1.2.0"); both("12_title_new");
+}
+
+int main(int argc, char **argv)
+{
+    OUT = argc > 1 ? argv[1] : ".";
+    g_lang = LANG_JA; PFX = "ja_"; scenes();
+    g_lang = LANG_EN; PFX = "en_"; scenes();
     return 0;
 }

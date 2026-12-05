@@ -1,6 +1,7 @@
 /* Hamdoku art: hamster faces, board pieces and widgets built only from the
  * primitives in ui.c (so they can also be drawn by the PC preview). */
 #include "ui.h"
+#include <string.h>
 #include <math.h>
 
 void ui_round_rect(float x, float y, float w, float h, float r, Color c)
@@ -31,35 +32,75 @@ void ui_progress(float x, float y, float w, float h, float t, Color bg, Color fg
 
 
 /* UTF-8 aware wrapping with an approximate advance (CJK = 1 em, ASCII = 0.6 em). */
+/* Advance of one character at scale 1.0. ASCII widths are measured once from the real
+ * font; everything else (kana / kanji) is treated as a full-width em. */
+static float char_adv(const unsigned char *p, size_t len, float scale)
+{
+    static float tab[128];
+    static bool ready;
+    if (len > 1) return 30.0f * scale;
+    if (!ready) {
+        for (int i = 32; i < 127; i++) {
+            char t[2] = { (char)i, 0 };
+            tab[i] = ui_text_width(t, 1.0f);
+            if (tab[i] < 1.0f) tab[i] = 30.0f * 0.3f;   /* some backends report 0 for a lone space */
+        }
+        ready = true;
+    }
+    return (*p >= 32 && *p < 127) ? tab[*p] * scale : 30.0f * 0.5f * scale;
+}
+
+static size_t utf8_len(unsigned char c)
+{
+    return c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+}
+
+/* Wraps at spaces when it can (English), otherwise between characters (Japanese). */
 float ui_text_wrapped(const char *s, float x, float y_top, float w, float scale, Color c)
 {
-    const float em = 30.0f * scale;
-    const float line_h = em * 1.15f;
+    const float line_h = 30.0f * scale * 1.15f;
     char line[160];
     size_t n = 0;
+    int brk = -1;               /* line[0..brk) can end a line: it was followed by a space */
     float used = 0, y = y_top;
     const unsigned char *p = (const unsigned char *)s;
 
     while (*p) {
-        size_t len = 1;
-        float adv;
         if (*p == '\n') {
             line[n] = 0;
             ui_text(line, x, y + line_h / 2, scale, c, UI_LEFT);
-            y += line_h; n = 0; used = 0; p++;
+            y += line_h; n = 0; used = 0; brk = -1; p++;
             continue;
         }
-        if (*p >= 0xF0) len = 4;
-        else if (*p >= 0xE0) len = 3;
-        else if (*p >= 0xC0) len = 2;
-        adv = (len == 1) ? em * 0.6f : em;
-        if (used + adv > w || n + len >= sizeof(line)) {
-            line[n] = 0;
+        size_t len = utf8_len(*p);
+        float adv = char_adv(p, len, scale);
+        if (*p == ' ' && n == 0) { p++; continue; }              /* no leading space after a wrap */
+        if (used + adv > w && n > 0 && *p != ' ') {
+            size_t keep = n;                                      /* chars that stay on this line */
+            if (len == 1 && brk > 0) keep = (size_t)brk;
+            size_t cut = keep;
+            while (cut > 0 && line[cut - 1] == ' ') cut--;
+            char saved = line[cut];
+            line[cut] = 0;
             ui_text(line, x, y + line_h / 2, scale, c, UI_LEFT);
-            y += line_h; n = 0; used = 0;
+            line[cut] = saved;
+            y += line_h;
+            /* carry the rest of the word to the new line */
+            size_t rest = n - keep;
+            memmove(line, line + keep, rest);
+            n = rest;
+            used = 0;
+            for (size_t i = 0; i < n;) {
+                size_t l = utf8_len((unsigned char)line[i]);
+                used += char_adv((const unsigned char *)line + i, l, scale);
+                i += l;
+            }
+            brk = -1;
         }
+        if (n + len >= sizeof(line)) { line[n] = 0; ui_text(line, x, y + line_h / 2, scale, c, UI_LEFT); y += line_h; n = 0; used = 0; brk = -1; }
         for (size_t i = 0; i < len && p[i]; i++) line[n++] = (char)p[i];
         used += adv;
+        if (*p == ' ') brk = (int)n;
         p += len;
     }
     if (n) {

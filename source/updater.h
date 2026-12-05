@@ -2,6 +2,7 @@
 #define HAMDOKU_UPDATER_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Self-update over HTTPS.
@@ -26,13 +27,24 @@ typedef enum {
     UPD_ERROR
 } UpdState;
 
+/* Why an update failed. The text is produced per UI language by updater_error_text(). */
+typedef enum {
+    UE_NONE = 0,
+    UE_NO_MEMORY, UE_HTTP_STATUS, UE_ABORTED, UE_NETWORK, UE_BAD_MANIFEST, UE_BAD_SIGNATURE,
+    UE_AM_INIT, UE_AM_START, UE_TOO_BIG, UE_WRITE, UE_ALREADY_INSTALLED, UE_EMPTY,
+    UE_SIZE_MISMATCH, UE_HASH_MISMATCH, UE_FINISH, UE_THREAD, UE_NO_HTTP
+} UpdErr;
+
 typedef struct {
     UpdState state;
     char     latest[24];
     char     notes[240];
+    char     notes_en[240];
     uint32_t downloaded;
     uint32_t total;
-    char     error[240];
+    UpdErr   err;            /* valid in UPD_ERROR */
+    uint32_t err_code;       /* HTTP status or system result code, 0 = none */
+    char     err_detail[120];
     bool     can_install;    /* false when launched as .3dsx from the Homebrew Launcher */
 } UpdInfo;
 
@@ -46,5 +58,7 @@ void updater_check(void);     /* async; no-op while busy */
 void updater_install(void);   /* async; only valid in UPD_AVAILABLE */
 void updater_cancel(void);
 void updater_get(UpdInfo *out);
+/* Human-readable message for u->err in the current UI language. */
+void updater_error_text(const UpdInfo *u, char *out, size_t cap);
 
 #endif

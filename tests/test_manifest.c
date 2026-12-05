@@ -48,6 +48,7 @@ int main(int argc, char **argv)
     CHECK(m.size == 1234567, "size %u", (unsigned)m.size);
     CHECK(strstr(m.notes, "ハム") != NULL, "notes utf8 '%s'", m.notes);
     CHECK(strchr(m.notes, '\n') != NULL, "notes newline");
+    CHECK(!strncmp(m.notes_en, "More hamsters", 13) && strchr(m.notes_en, '\n'), "notes_en '%s'", m.notes_en);
     CHECK(manifest_verify(&m, UPDATE_PUBKEY) == 1, "valid manifest rejected");
 
     /* tampering */

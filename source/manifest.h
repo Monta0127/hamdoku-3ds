@@ -11,6 +11,7 @@
  *   "sha256":  "<64 hex>",
  *   "size":    1234567,
  *   "notes":   "what is new",
+ *   "notes_en": "what is new (English, optional)",
  *   "sig":     "<128 hex Ed25519 signature>"
  * }
  * The signature covers the string  "hamdoku|<version>|<sha256>|<size>".
@@ -21,6 +22,7 @@ typedef struct {
     char     sha256[65];   /* lowercase hex, NUL terminated */
     uint32_t size;
     char     notes[240];
+    char     notes_en[240];  /* optional, shown when the UI language is English */
     char     sig[129];     /* hex, NUL terminated */
 } UpdateManifest;
 

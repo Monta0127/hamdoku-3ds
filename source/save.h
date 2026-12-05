@@ -12,7 +12,8 @@ typedef struct {
     /* settings */
     uint8_t  auto_update;      /* check for updates on start-up */
     uint8_t  auto_x;           /* show x on cells that a hamster rules out */
-    uint8_t  reserved0[2];
+    uint8_t  lang;             /* LANG_PREF_*: 0 = console language, 1 = ja, 2 = en */
+    uint8_t  reserved0;
 
     /* statistics, indexed by board size (Q_MIN..Q_MAX) */
     uint32_t best_time[Q_MAX + 1];   /* seconds, 0 = none */

@@ -1,4 +1,4 @@
-/* ハムドク - hamster "Queens" puzzle for the Nintendo 3DS (CIA / 3DSX)
+/* Hamdoku - hamster "Queens" puzzle for the Nintendo 3DS (CIA / 3DSX)
  *
  * Rules (same as Meowdoku / LinkedIn Queens): put exactly one hamster in every
  * row, every column and every coloured region; hamsters may not touch each
@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "lang.h"
 #include "queens.h"
 #include "save.h"
 #include "ui.h"
@@ -23,12 +24,19 @@ typedef enum {
     ST_PAUSE,
     ST_RESULT,
     ST_HELP,
-    ST_UPDATE
+    ST_SETTINGS
 } State;
 
-static const char *SIZE_CAPTION[Q_MAX + 1] = {
-    "", "", "", "", "", "はじめて", "かんたん", "ふつう", "ちょいむず", "むずかしい", "げきむず"
-};
+static const char *size_caption(int n)
+{
+    static const char *const ja[Q_MAX + 1] = {
+        "", "", "", "", "", "はじめて", "かんたん", "ふつう", "ちょいむず", "むずかしい", "げきむず"
+    };
+    static const char *const en[Q_MAX + 1] = {
+        "", "", "", "", "", "Beginner", "Easy", "Normal", "Tricky", "Hard", "Expert"
+    };
+    return L(ja[n], en[n]);
+}
 
 static State      g_state = ST_TITLE;
 static bool       g_quit;
@@ -125,7 +133,7 @@ static void undo_push(void)
 
 static void undo_pop(void)
 {
-    if (g_undo_n == 0) { toast("これ以上もどせません"); return; }
+    if (g_undo_n == 0) { toast(L("これ以上もどせません", "Nothing to undo")); return; }
     memcpy(g_board.state, g_undo[--g_undo_n], Q_CELLS);
     g_dirty = true;
 }
@@ -216,7 +224,7 @@ static void do_hint(void)
     if (idx < 0) { g_undo_n--; return; }
     g_sel = idx;
     g_hints++;
-    toast("ヒント: ハムスターを1匹おいたよ (ベスト記録の対象外)");
+    toast(L("ヒント: ハムスターを1匹おいたよ (ベスト記録の対象外)", "Hint: placed a hamster (no best-time record)"));
     after_change(idx);
 }
 
@@ -317,8 +325,11 @@ static void top_update_notice(float y)
 {
     if (g_upd.state == UPD_AVAILABLE || g_upd.state == UPD_DONE) {
         char msg[128];
-        if (g_upd.state == UPD_DONE) snprintf(msg, sizeof(msg), "アップデート完了! アプリを再起動してください");
-        else snprintf(msg, sizeof(msg), "★ 新しいバージョン v%s があります (タイトル > アップデート)", g_upd.latest);
+        if (g_upd.state == UPD_DONE)
+            snprintf(msg, sizeof(msg), "%s", L("アップデート完了! アプリを再起動してください", "Update complete! Please restart the app."));
+        else
+            snprintf(msg, sizeof(msg), L("★ 新しいバージョン v%s があります (タイトル > 設定)",
+                                         "★ New version v%s available (Title > Settings)"), g_upd.latest);
         banner(y, msg, COL_GREEN_DK);
     }
 }
@@ -337,9 +348,9 @@ static void top_title(void)
             ui_rect(28 + c * 14, 196 + r * 14 - 4, 13, 13, ui_region_color(r * 3 + c));
     ui_hamster_icon(28 + 21, 196 + 14 + 3, 14, false);
 
-    ui_text("ハムドク", 292, 84, 1.45f, COL_LINE_BOLD, UI_CENTER);
-    ui_text("ハムドク", 290, 82, 1.45f, COL_BTN, UI_CENTER);
-    ui_text("ハムスター ならべパズル", 290, 128, 0.42f, COL_TEXT, UI_CENTER);
+    ui_text("Hamdoku", 292, 84, 1.2f, COL_LINE_BOLD, UI_CENTER);
+    ui_text("Hamdoku", 290, 82, 1.2f, COL_BTN, UI_CENTER);
+    ui_text(L("ハムスター ならべパズル", "Hamster Queens Puzzle"), 290, 128, 0.42f, COL_TEXT, UI_CENTER);
     snprintf(ver, sizeof(ver), "Ver %s", APP_VERSION);
     ui_text(ver, 384, 160, 0.4f, COL_TEXT_SOFT, UI_RIGHT);
     top_update_notice(206);
@@ -353,7 +364,7 @@ static void top_game(void)
 
     ui_target_top(COL_BG);
     ui_rect(0, 0, TOP_W, 28, COL_BTN);
-    ui_text("ハムドク", 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    ui_text("Hamdoku", 14, 14, 0.55f, COL_WHITE, UI_LEFT);
     snprintf(buf, sizeof(buf), "%d × %d", n, n);
     ui_text(buf, 386, 14, 0.5f, COL_WHITE, UI_RIGHT);
 
@@ -363,11 +374,11 @@ static void top_game(void)
 
     ui_round_rect(190, 40, 194, 112, 12, COL_CELL);
     fmt_time(tm, sizeof(tm), (uint32_t)(g_elapsed_ms / 1000));
-    ui_text("タイム", 206, 58, 0.42f, COL_TEXT_SOFT, UI_LEFT);
+    ui_text(L("タイム", "Time"), 206, 58, 0.42f, COL_TEXT_SOFT, UI_LEFT);
     ui_text(tm, 370, 70, 1.0f, COL_TEXT, UI_RIGHT);
 
     /* one slot per hamster */
-    ui_text("ハムスター", 206, 102, 0.42f, COL_TEXT_SOFT, UI_LEFT);
+    ui_text(L("ハムスター", "Hamsters"), 206, 102, 0.42f, COL_TEXT_SOFT, UI_LEFT);
     {
         float step = 164.0f / (float)n;
         if (step > 22) step = 22;
@@ -378,13 +389,15 @@ static void top_game(void)
             else ui_circle(cx, 124, step * 0.3f, COL_BG_DARK);
         }
     }
-    snprintf(buf, sizeof(buf), "ヒント %u", (unsigned)g_hints);
+    snprintf(buf, sizeof(buf), L("ヒント %u", "Hints %u"), (unsigned)g_hints);
     ui_text(buf, 370, 143, 0.4f, COL_TEXT_SOFT, UI_RIGHT);
 
     /* rules reminder */
     ui_round_rect(14, 160, 372, 38, 10, COL_BG_DARK);
-    ui_text("たて・よこ・いろ ごとに ハムスターは 1ぴき!", 200, 172, 0.4f, COL_TEXT, UI_CENTER);
-    ui_text("ハムスター同士は ななめでも となりあっちゃダメ", 200, 188, 0.4f, COL_TEXT, UI_CENTER);
+    ui_text(L("たて・よこ・いろ ごとに ハムスターは 1ぴき!", "One hamster per row, column and colour!"),
+            200, 172, 0.4f, COL_TEXT, UI_CENTER);
+    ui_text(L("ハムスター同士は ななめでも となりあっちゃダメ", "Hamsters can't touch, not even diagonally"),
+            200, 188, 0.4f, COL_TEXT, UI_CENTER);
 
     if (g_toast_timer > 0) banner(206, g_toast, COL_TEXT);
     else top_update_notice(206);
@@ -397,19 +410,19 @@ static void top_result(void)
     for (int i = 0; i < 14; i++)
         ui_sunflower_seed(20 + i * 28, 24 + (i * 37) % 30 + (g_frame / 3 + i * 13) % 60, 7);
     ui_hamster(100, 130, 52, MOOD_HAPPY, g_frame);
-    ui_text("クリア!", 292, 56, 1.3f, COL_BTN, UI_CENTER);
+    ui_text(L("クリア!", "Cleared!"), 292, 56, 1.3f, COL_BTN, UI_CENTER);
     fmt_time(tm, sizeof(tm), (uint32_t)(g_elapsed_ms / 1000));
-    snprintf(buf, sizeof(buf), "%d × %d    タイム %s", g_size, g_size, tm);
+    snprintf(buf, sizeof(buf), L("%d × %d    タイム %s", "%d × %d    Time %s"), g_size, g_size, tm);
     ui_text(buf, 292, 104, 0.5f, COL_TEXT, UI_CENTER);
-    snprintf(buf, sizeof(buf), "ヒント %u 回", (unsigned)g_hints);
+    snprintf(buf, sizeof(buf), L("ヒント %u 回", "Hints used: %u"), (unsigned)g_hints);
     ui_text(buf, 292, 130, 0.45f, COL_TEXT, UI_CENTER);
     if (g_new_best) {
-        ui_text("★ ベストタイム こうしん! ★", 292, 164, 0.5f, COL_WRONG, UI_CENTER);
+        ui_text(L("★ ベストタイム こうしん! ★", "★ New best time! ★"), 292, 164, 0.5f, COL_WRONG, UI_CENTER);
     } else if (g_hints) {
-        ui_text("(ヒントを使ったのでベスト記録なし)", 292, 164, 0.4f, COL_TEXT_SOFT, UI_CENTER);
+        ui_text(L("(ヒントを使ったのでベスト記録なし)", "(No best record: hints were used)"), 292, 164, 0.4f, COL_TEXT_SOFT, UI_CENTER);
     } else if (g_save.best_time[g_size]) {
         fmt_time(tm, sizeof(tm), g_save.best_time[g_size]);
-        snprintf(buf, sizeof(buf), "ベスト %s", tm);
+        snprintf(buf, sizeof(buf), L("ベスト %s", "Best %s"), tm);
         ui_text(buf, 292, 164, 0.45f, COL_TEXT_SOFT, UI_CENTER);
     }
 }
@@ -429,55 +442,67 @@ static void top_help(void)
     QBoard ex;
     ui_target_top(COL_BG);
     ui_rect(0, 0, TOP_W, 28, COL_BTN);
-    ui_text("あそびかた", 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    ui_text(L("あそびかた", "How to Play"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
 
     /* worked example: the solved 5x5 board */
     if (queens_bank_get(&ex, 5, 0)) {
         Layout l = board_layout(&ex, 8, 44, 170);
         for (int r = 0; r < 5; r++) ex.state[r * 5 + ex.solution[r]] = CELL_HAMSTER;
         draw_board(&ex, &l, false, false, false);
-        ui_text("こたえ の れい", 8 + 85, 226, 0.38f, COL_TEXT_SOFT, UI_CENTER);
+        ui_text(L("こたえ の れい", "Example solution"), 8 + 85, 226, 0.38f, COL_TEXT_SOFT, UI_CENTER);
     }
     ui_round_rect(192, 38, 196, 190, 12, COL_CELL);
-    ui_text_wrapped("たて・よこ・いろ(ブロック)\n"
-                    "ごとに、ハムスターを\n"
-                    "ちょうど 1ぴき おこう。\n\n"
-                    "ハムスター同士は、\n"
-                    "ななめでも くっついて\n"
-                    "はいけません。\n\n"
-                    "こたえは かならず 1つ。\n"
-                    "あてずっぽうは いらないよ!",
+    ui_text_wrapped(L("たて・よこ・いろ(ブロック)\n"
+                      "ごとに、ハムスターを\n"
+                      "ちょうど 1ぴき おこう。\n\n"
+                      "ハムスター同士は、\n"
+                      "ななめでも くっついて\n"
+                      "はいけません。\n\n"
+                      "こたえは かならず 1つ。\n"
+                      "あてずっぽうは いらないよ!",
+                      "Place exactly one hamster\n"
+                      "in every row, every column\n"
+                      "and every colour region.\n\n"
+                      "Hamsters may not touch\n"
+                      "each other, not even\n"
+                      "diagonally.\n\n"
+                      "Every puzzle has exactly\n"
+                      "one solution - no guessing!"),
                     204, 46, 176, 0.4f, COL_TEXT);
 }
 
 static const char *update_status_text(const UpdInfo *u, char *buf, size_t cap)
 {
     switch (u->state) {
-    case UPD_IDLE:           return "「アップデートをさがす」を押してね";
-    case UPD_NOT_CONFIGURED: return "更新サーバーが未設定です。\nSDカードの 3ds/hamdoku/update_url.txt に\nupdate.json のURL(https)を1行で書くか、\nビルド時に UPDATE_URL を指定してください。";
-    case UPD_CHECKING:       return "新しいバージョンをさがしています…";
+    case UPD_IDLE:           return L("「アップデートをさがす」を押してね", "Press \"Check for updates\".");
+    case UPD_NOT_CONFIGURED:
+        return L("更新サーバーが未設定です。\nSDカードの 3ds/hamdoku/update_url.txt に\nupdate.json のURL(https)を1行で書くか、\nビルド時に UPDATE_URL を指定してください。",
+                 "No update server is set.\nWrite the https URL of update.json on one\nline in 3ds/hamdoku/update_url.txt on the\nSD card, or set UPDATE_URL when building.");
+    case UPD_CHECKING:       return L("新しいバージョンをさがしています…", "Checking for a new version...");
     case UPD_UP_TO_DATE:
-        snprintf(buf, cap, "最新バージョンです (v%s)", APP_VERSION);
+        snprintf(buf, cap, L("最新バージョンです (v%s)", "You're up to date (v%s)"), APP_VERSION);
         return buf;
-    case UPD_AVAILABLE:
-        snprintf(buf, cap, "新しいバージョン v%s があります!\n%s", u->latest, u->notes);
+    case UPD_AVAILABLE: {
+        const char *notes = (g_lang == LANG_EN && u->notes_en[0]) ? u->notes_en : u->notes;
+        snprintf(buf, cap, L("新しいバージョン v%s があります!\n%s", "A new version v%s is available!\n%s"), u->latest, notes);
         return buf;
-    case UPD_DOWNLOADING:    return "ダウンロード中…";
-    case UPD_VERIFYING:      return "データを確認しています…";
-    case UPD_INSTALLING:     return "インストール中… 電源を切らないでね";
-    case UPD_DONE:           return "アップデート完了!\n再起動すると新しいバージョンになります。";
-    case UPD_ERROR:          return u->error;
+    }
+    case UPD_DOWNLOADING:    return L("ダウンロード中…", "Downloading...");
+    case UPD_VERIFYING:      return L("データを確認しています…", "Verifying the download...");
+    case UPD_INSTALLING:     return L("インストール中… 電源を切らないでね", "Installing... Do not turn off the power.");
+    case UPD_DONE:           return L("アップデート完了!\n再起動すると新しいバージョンになります。", "Update complete!\nRestart to use the new version.");
+    case UPD_ERROR:          updater_error_text(u, buf, cap); return buf;
     }
     return "";
 }
 
-static void top_update(void)
+static void top_settings(void)
 {
     char buf[400], ver[48];
     ui_target_top(COL_BG);
     ui_rect(0, 0, TOP_W, 28, COL_BTN);
-    ui_text("アップデート", 14, 14, 0.55f, COL_WHITE, UI_LEFT);
-    snprintf(ver, sizeof(ver), "いまのバージョン v%s", APP_VERSION);
+    ui_text(L("設定", "Settings"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    snprintf(ver, sizeof(ver), L("いまのバージョン v%s", "Current version v%s"), APP_VERSION);
     ui_text(ver, 386, 14, 0.42f, COL_WHITE, UI_RIGHT);
 
     int mood = g_upd.state == UPD_ERROR ? MOOD_WORRY : (g_upd.state == UPD_DONE ? MOOD_HAPPY : MOOD_NORMAL);
@@ -495,19 +520,20 @@ static void top_update(void)
         ui_text(buf, 257, 194, 0.4f, COL_TEXT_SOFT, UI_CENTER);
     }
     if (!g_upd.can_install && g_upd.state == UPD_AVAILABLE)
-        ui_text("※ 3DSX起動中はインストールできません(CIA版のみ)", 257, 200, 0.36f, COL_WRONG, UI_CENTER);
+        ui_text(L("※ 3DSX起動中はインストールできません(CIA版のみ)", "* Cannot install while running as .3dsx (CIA only)"), 257, 200, 0.36f, COL_WRONG, UI_CENTER);
 }
 
 static void draw_top(void)
 {
     switch (g_state) {
     case ST_TITLE:  top_title(); break;
-    case ST_SIZE:   top_simple("おおきさ", MOOD_NORMAL, "どの大きさにする?", "大きいほど むずかしいよ"); break;
+    case ST_SIZE:   top_simple(L("おおきさ", "Size"), MOOD_NORMAL, L("どの大きさにする?", "Pick a board size"),
+                               L("大きいほど むずかしいよ", "Bigger boards are harder")); break;
     case ST_GAME:
     case ST_PAUSE:  top_game(); break;
     case ST_RESULT: top_result(); break;
     case ST_HELP:   top_help(); break;
-    case ST_UPDATE: top_update(); break;
+    case ST_SETTINGS: top_settings(); break;
     }
 }
 
@@ -515,7 +541,8 @@ static void draw_top(void)
 
 static void bottom_title(void)
 {
-    static const char *labels[5] = { "はじめる", "つづきから", "あそびかた", "アップデート", "おわる" };
+    const char *labels[5] = { L("はじめる", "Start"), L("つづきから", "Continue"), L("あそびかた", "How to Play"),
+                              L("設定", "Settings"), L("おわる", "Quit") };
     bool enabled[5] = { true, g_save.has_game != 0, true, true, true };
     ui_target_bottom(COL_BG);
 
@@ -544,7 +571,7 @@ static void bottom_title(void)
                 g_state = ST_GAME;
                 break;
             case 2: g_state = ST_HELP; break;
-            case 3: g_state = ST_UPDATE; if (g_upd.state == UPD_IDLE) updater_check(); break;
+            case 3: g_state = ST_SETTINGS; if (g_upd.state == UPD_IDLE) updater_check(); break;
             case 4: g_quit = true; break;
             }
             return;
@@ -570,13 +597,13 @@ static void bottom_size(void)
         ui_text(buf, x + 74, y + 18, 0.62f, COL_WHITE, UI_CENTER);
         if (g_save.best_time[n]) {
             fmt_time(tm, sizeof(tm), g_save.best_time[n]);
-            snprintf(buf, sizeof(buf), "%s   ベスト %s", SIZE_CAPTION[n], tm);
+            snprintf(buf, sizeof(buf), L("%s   ベスト %s", "%s   Best %s"), size_caption(n), tm);
         } else {
-            snprintf(buf, sizeof(buf), "%s", SIZE_CAPTION[n]);
+            snprintf(buf, sizeof(buf), "%s", size_caption(n));
         }
         ui_text(buf, x + 74, y + 40, 0.32f, COL_WHITE, UI_CENTER);
     }
-    if (button(100, 200, 120, 32, "もどる", 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
+    if (button(100, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
         g_state = ST_TITLE;
 }
 
@@ -606,15 +633,15 @@ static void bottom_game(void)
     snprintf(buf, sizeof(buf), "%d / %d", queens_count_hamsters(&g_board), n);
     ui_text(buf, 314, 22, 0.45f, COL_TEXT, UI_RIGHT);
 
-    if (button(236, 42, 80, 36, "ヒント", 0.45f, COL_BTN_ALT, COL_TEXT, true)) { do_hint(); if (g_state != ST_GAME) return; }
-    if (button(236, 84, 80, 36, "もどす", 0.45f, COL_BTN_ALT, COL_TEXT, g_undo_n > 0)) undo_pop();
-    if (button(236, 126, 80, 36, g_save.auto_x ? "じどう×:ON" : "じどう×:OFF", 0.36f,
+    if (button(236, 42, 80, 36, L("ヒント", "Hint"), 0.45f, COL_BTN_ALT, COL_TEXT, true)) { do_hint(); if (g_state != ST_GAME) return; }
+    if (button(236, 84, 80, 36, L("もどす", "Undo"), 0.45f, COL_BTN_ALT, COL_TEXT, g_undo_n > 0)) undo_pop();
+    if (button(236, 126, 80, 36, g_save.auto_x ? L("じどう×:ON", "Auto ×:ON") : L("じどう×:OFF", "Auto ×:OFF"), 0.36f,
                g_save.auto_x ? COL_GREEN : COL_BTN_ALT, g_save.auto_x ? COL_WHITE : COL_TEXT, true)) {
         g_save.auto_x ^= 1;
         save_write(&g_save);
     }
-    if (button(236, 168, 80, 36, "メニュー", 0.45f, COL_BTN, COL_WHITE, true)) go_pause();
-    ui_text("タップ: ×→ハム→消す", 276, 220, 0.3f, COL_TEXT_SOFT, UI_CENTER);
+    if (button(236, 168, 80, 36, L("メニュー", "Menu"), 0.45f, COL_BTN, COL_WHITE, true)) go_pause();
+    ui_text(L("タップ: ×→ハム→消す", "Tap: × → hamster → clear"), 276, 220, 0.3f, COL_TEXT_SOFT, UI_CENTER);
 
     /* buttons */
     if (g_down_rep & KEY_UP) move_sel(0, -1);
@@ -633,23 +660,23 @@ static void bottom_game(void)
 static void bottom_pause(void)
 {
     ui_target_bottom(COL_BG);
-    ui_text("ポーズ", 160, 30, 0.8f, COL_TEXT, UI_CENTER);
-    if (button(50, 52, 220, 36, "つづける", 0.6f, COL_BTN, COL_WHITE, true) || (g_down & (KEY_START | KEY_A))) {
+    ui_text(L("ポーズ", "Paused"), 160, 30, 0.8f, COL_TEXT, UI_CENTER);
+    if (button(50, 52, 220, 36, L("つづける", "Resume"), 0.6f, COL_BTN, COL_WHITE, true) || (g_down & (KEY_START | KEY_A))) {
         g_last_ms = osGetTime();
         g_state = ST_GAME;
         return;
     }
-    if (button(50, 96, 220, 36, "さいしょから やりなおす", 0.45f, COL_BTN_ALT, COL_TEXT, true)) {
+    if (button(50, 96, 220, 36, L("さいしょから やりなおす", "Restart this puzzle"), 0.45f, COL_BTN_ALT, COL_TEXT, true)) {
         restart_board();
         g_last_ms = osGetTime();
         g_state = ST_GAME;
         return;
     }
-    if (button(50, 140, 220, 36, "あたらしいゲーム", 0.5f, COL_BTN_ALT, COL_TEXT, true)) {
+    if (button(50, 140, 220, 36, L("あたらしいゲーム", "New game"), 0.5f, COL_BTN_ALT, COL_TEXT, true)) {
         g_state = ST_SIZE;
         return;
     }
-    if (button(50, 184, 220, 36, "タイトルへ", 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B)) {
+    if (button(50, 184, 220, 36, L("タイトルへ", "Title"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B)) {
         g_state = ST_TITLE;
         return;
     }
@@ -662,17 +689,17 @@ static void bottom_result(void)
 
     ui_target_bottom(COL_BG);
     draw_board(&shown, &l, false, false, false);
-    ui_text("おめでとう!", 242, 30, 0.45f, COL_BTN, UI_CENTER);
+    ui_text(L("おめでとう!", "Well done!"), 242, 30, 0.45f, COL_BTN, UI_CENTER);
 
-    if (button(176, 50, 140, 40, "もういちど", 0.5f, COL_BTN, COL_WHITE, true)) {
+    if (button(176, 50, 140, 40, L("もういちど", "Play again"), 0.5f, COL_BTN, COL_WHITE, true)) {
         new_game(g_size);
         return;
     }
-    if (button(176, 98, 140, 40, "おおきさをえらぶ", 0.4f, COL_BTN_ALT, COL_TEXT, true)) {
+    if (button(176, 98, 140, 40, L("おおきさをえらぶ", "Change size"), 0.4f, COL_BTN_ALT, COL_TEXT, true)) {
         g_state = ST_SIZE;
         return;
     }
-    if (button(176, 146, 140, 40, "タイトルへ", 0.45f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B)) {
+    if (button(176, 146, 140, 40, L("タイトルへ", "Title"), 0.45f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B)) {
         g_state = ST_TITLE;
         return;
     }
@@ -681,65 +708,83 @@ static void bottom_result(void)
 static void bottom_help(void)
 {
     ui_target_bottom(COL_BG);
-    ui_text("そうさ", 160, 20, 0.55f, COL_TEXT, UI_CENTER);
-    ui_text_wrapped("タッチ: ますをタップ\n"
-                    "   1回で ×、2回でハムスター、3回で消す\n"
-                    "十字キー: ますを移動     A: ×→ハム→消す\n"
-                    "B: 消す     X: ×をつける/はずす\n"
-                    "Y: ヒント     L: もどす     R: じどう×\n"
-                    "START: メニュー\n\n"
-                    "「じどう×」をONにすると、ハムスターの\n"
-                    "いるタテ・ヨコ・いろ・となりに薄い×が出ます。\n"
-                    "自動保存: 中断しても「つづきから」で再開できます。",
+    ui_text(L("そうさ", "Controls"), 160, 20, 0.55f, COL_TEXT, UI_CENTER);
+    ui_text_wrapped(L("タッチ: ますをタップ\n"
+                      "   1回で ×、2回でハムスター、3回で消す\n"
+                      "十字キー: ますを移動     A: ×→ハム→消す\n"
+                      "B: 消す     X: ×をつける/はずす\n"
+                      "Y: ヒント     L: もどす     R: じどう×\n"
+                      "START: メニュー\n\n"
+                      "「じどう×」をONにすると、ハムスターの\n"
+                      "いるタテ・ヨコ・いろ・となりに薄い×が出ます。\n"
+                      "自動保存: 中断しても「つづきから」で再開できます。",
+                      "Touch: tap a cell\n"
+                      "   1 tap = ×, 2 = hamster, 3 = clear\n"
+                      "D-pad: move     A: × → hamster → clear\n"
+                      "B: clear     X: toggle ×\n"
+                      "Y: hint     L: undo     R: auto ×\n"
+                      "START: menu\n\n"
+                      "Auto × shows faint × marks in the row, column,\n"
+                      "region and neighbours of every hamster.\n"
+                      "Progress is saved automatically: use \"Continue\"\n"
+                      "to resume a game."),
                     14, 36, 296, 0.36f, COL_TEXT);
-    if (button(100, 200, 120, 32, "もどる", 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
+    if (button(100, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
         g_state = ST_TITLE;
 }
 
 static void relaunch_after_update(void)
 {
     if (envIsHomebrew()) {
-        toast("HOMEメニューから起動してください");
+        toast(L("HOMEメニューから起動してください", "Please launch from the HOME Menu"));
         return;
     }
     aptSetChainloader(APP_TITLE_ID, MEDIATYPE_SD);
     g_quit = true;
 }
 
-static void bottom_update(void)
+static void bottom_settings(void)
 {
     ui_target_bottom(COL_BG);
     UpdState st = g_upd.state;
     bool busy_check = (st == UPD_CHECKING);
     bool busy_install = (st == UPD_DOWNLOADING || st == UPD_VERIFYING || st == UPD_INSTALLING);
 
-    if (button(30, 14, 260, 38, "アップデートをさがす", 0.5f, COL_BTN, COL_WHITE, !busy_check && !busy_install && st != UPD_DONE))
+    if (button(30, 12, 260, 34, L("アップデートをさがす", "Check for updates"), 0.48f, COL_BTN, COL_WHITE,
+               !busy_check && !busy_install && st != UPD_DONE))
         updater_check();
 
     if (st == UPD_DOWNLOADING) {
-        if (button(30, 60, 260, 38, "ちゅうし", 0.5f, COL_BTN_ALT, COL_TEXT, true)) updater_cancel();
+        if (button(30, 50, 260, 34, L("ちゅうし", "Cancel"), 0.48f, COL_BTN_ALT, COL_TEXT, true)) updater_cancel();
     } else if (st == UPD_DONE) {
-        if (button(30, 60, 260, 38, "再起動する", 0.5f, COL_GREEN, COL_WHITE, true)) relaunch_after_update();
+        if (button(30, 50, 260, 34, L("再起動する", "Restart"), 0.48f, COL_GREEN, COL_WHITE, true)) relaunch_after_update();
     } else {
-        if (button(30, 60, 260, 38, "インストールする", 0.5f, COL_GREEN, COL_WHITE,
+        if (button(30, 50, 260, 34, L("インストールする", "Install"), 0.48f, COL_GREEN, COL_WHITE,
                    st == UPD_AVAILABLE && g_upd.can_install))
             updater_install();
     }
 
     {
-        char label[48];
-        snprintf(label, sizeof(label), "起動時に自動チェック: %s", g_save.auto_update ? "ON" : "OFF");
-        if (button(30, 106, 260, 34, label, 0.42f, COL_BTN_ALT, COL_TEXT, !busy_install)) {
+        char label[64];
+        snprintf(label, sizeof(label), L("起動時に自動チェック: %s", "Check at startup: %s"), g_save.auto_update ? "ON" : "OFF");
+        if (button(30, 92, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, !busy_install)) {
             g_save.auto_update ^= 1;
             save_write(&g_save);
         }
-        snprintf(label, sizeof(label), "じどう×(ひかえめな目印): %s", g_save.auto_x ? "ON" : "OFF");
-        if (button(30, 146, 260, 34, label, 0.4f, COL_BTN_ALT, COL_TEXT, !busy_install)) {
+        snprintf(label, sizeof(label), L("じどう×(ひかえめな目印): %s", "Auto × (faint marks): %s"), g_save.auto_x ? "ON" : "OFF");
+        if (button(30, 126, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, !busy_install)) {
             g_save.auto_x ^= 1;
             save_write(&g_save);
         }
+        /* always shown in both languages so it can be found whichever one is active */
+        snprintf(label, sizeof(label), "言語 / Language: %s", g_lang == LANG_EN ? "English" : "日本語");
+        if (button(30, 160, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, true)) {
+            g_save.lang = (uint8_t)(g_lang == LANG_EN ? LANG_PREF_JA : LANG_PREF_EN);
+            g_lang = lang_from_pref(g_save.lang);
+            save_write(&g_save);
+        }
     }
-    if (button(100, 192, 120, 36, "もどる", 0.5f, COL_BTN_ALT, COL_TEXT, !busy_install) || (!busy_install && (g_down & KEY_B)))
+    if (button(100, 198, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, !busy_install) || (!busy_install && (g_down & KEY_B)))
         g_state = ST_TITLE;
 }
 
@@ -752,7 +797,7 @@ static void draw_bottom(void)
     case ST_PAUSE:  bottom_pause(); break;
     case ST_RESULT: bottom_result(); break;
     case ST_HELP:   bottom_help(); break;
-    case ST_UPDATE: bottom_update(); break;
+    case ST_SETTINGS: bottom_settings(); break;
     }
 }
 
@@ -793,6 +838,7 @@ int main(void)
     }
     updater_init();
     save_load(&g_save);
+    g_lang = lang_from_pref(g_save.lang);
     for (int i = 0; i <= Q_MAX; i++) g_last_bank[i] = -1;
     hidSetRepeatParameters(18, 4);
     g_last_ms = osGetTime();
@@ -813,7 +859,7 @@ int main(void)
         sync_power_policy();
         if (g_state == ST_TITLE && !g_update_prompted && g_upd.state == UPD_AVAILABLE && g_upd.can_install) {
             g_update_prompted = true;
-            g_state = ST_UPDATE;
+            g_state = ST_SETTINGS;
         }
 
         update_timers();

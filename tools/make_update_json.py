@@ -3,7 +3,7 @@
 
   python3 tools/make_update_json.py --cia out/hamdoku.cia --version 1.0.1 \
       --url https://github.com/USER/REPO/releases/download/v1.0.1/hamdoku.cia \
-      --notes "Bug fixes" -o out/update.json
+      --notes "不具合の修正" --notes-en "Bug fixes" -o out/update.json
 """
 import argparse, hashlib, json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,7 +15,8 @@ def main():
     ap.add_argument("--cia", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--url", required=True)
-    ap.add_argument("--notes", default="")
+    ap.add_argument("--notes", default="", help="release notes (Japanese)")
+    ap.add_argument("--notes-en", default="", help="release notes (English, shown when the app is set to English)")
     ap.add_argument("--key", default=os.path.join(HERE, "..", "keys", "update_signing.key"))
     ap.add_argument("-o", "--output", default="update.json")
     a = ap.parse_args()
@@ -26,7 +27,7 @@ def main():
     msg = ("hamdoku|%s|%s|%d" % (a.version, sha, len(data))).encode()
     sig = ed.sign(seed, msg).hex()
     doc = {"version": a.version, "cia_url": a.url, "sha256": sha, "size": len(data),
-           "notes": a.notes, "sig": sig}
+           "notes": a.notes, "notes_en": a.notes_en, "sig": sig}
     with open(a.output, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=2)
         f.write("\n")
