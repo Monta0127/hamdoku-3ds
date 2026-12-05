@@ -14,8 +14,7 @@
  * Certificates are NOT verified here. The caller authenticates the payload itself
  * (Ed25519-signed manifest + SHA-256), TLS only adds privacy.
  *
- * The same file builds on a PC (no __3DS__) so the real code path can be tested
- * against github.com (tests/tlsget_host.sh). */
+ * The same file also builds on a PC (no __3DS__), which is handy for testing. */
 
 #define TLS_OK             0
 #define TLS_ERR_BAD_STATUS 1   /* HTTP status != 200 (see *status_out) */

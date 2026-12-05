@@ -1,5 +1,5 @@
 /* Hamdoku art: hamster faces, board pieces and widgets built only from the
- * primitives in ui.c (so they can also be drawn by the PC preview). */
+ * primitives in ui.c. */
 #include "ui.h"
 #include <string.h>
 #include <math.h>

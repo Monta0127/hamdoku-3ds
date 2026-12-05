@@ -1,8 +1,0 @@
-{
-  "version": "1.0.1",
-  "cia_url": "https://github.com/Monta0127/hamdoku-3ds/releases/download/v1.0.1/hamdoku.cia",
-  "sha256": "(64 hex digits - filled in by tools/make_update_json.py)",
-  "size": 0,
-  "notes": "例: 数字パッドの反応を改善しました",
-  "sig": "(128 hex digits - Ed25519 signature, filled in by tools/make_update_json.py)"
-}

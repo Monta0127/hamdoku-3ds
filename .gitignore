@@ -10,3 +10,4 @@ out/
 __pycache__/
 tools/bin/
 .DS_Store
+tests/vectors.h
