@@ -1,0 +1,12 @@
+keys/
+build/
+out/
+*.elf
+*.3dsx
+*.cia
+*.smdh
+*.bnr
+*.icn
+__pycache__/
+tools/bin/
+.DS_Store

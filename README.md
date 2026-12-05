@@ -1,0 +1,139 @@
+# ハムドク (HamDoku) — 3DS 用ハムスター Queens パズル
+
+CFW 環境の 3DS に **CIA でインストール**して遊ぶパズルゲームです（Meowdoku / LinkedIn Queens と同じルール）。
+**アプリ自動更新**（署名付き・SHA-256 検証つき）を内蔵しています。
+
+## ルール
+
+- n×n の盤が n 個の色ブロックに分かれています（5×5〜10×10）。
+- **各行・各列・各色ブロックに、ハムスターをちょうど 1 匹**置きます。
+- ハムスター同士は **ななめでも隣り合ってはいけません**（離れたななめは OK）。
+- 解は必ず 1 つで、あてずっぽうなしで論理だけで解けます（PC 上で検証済みの問題をアプリに内蔵し、
+  回転・反転・色替えでバリエーションを作ります。`tools/gen_bank.sh` で作り直せます）。
+
+| 操作 | 内容 |
+|---|---|
+| タッチ | ますをタップ: 1回 ×、2回 ハムスター、3回 消す |
+| 十字キー / A | ますを移動 / ×→ハム→消す |
+| B / X | 消す / × をつける・はずす |
+| Y / L / R | ヒント / もどす / じどう×（ひかえめな目印）ON・OFF |
+| START | メニュー |
+
+セーブデータ: `sdmc:/3ds/hamdoku/save.dat`
+
+## ビルド手順 (macOS)
+
+### 1. 必要なもの
+
+```bash
+# devkitPro の 3DS 開発環境（libctru, citro2d, citro3d, 3dstools, picasso）
+sudo dkp-pacman -S 3ds-dev
+
+export DEVKITPRO=/opt/devkitpro
+export DEVKITARM=/opt/devkitpro/devkitARM
+```
+
+CIA を作るには次の 2 つも必要です（`3ds-dev` には含まれません）。`tools/bin/` に置けば Makefile が見つけます。
+
+- **makerom** … <https://github.com/3DSGuy/Project_CTR/releases> の `makerom-*-macos_arm64.zip`（Intel Mac は `macos_x86_64`）
+- **bannertool** … <https://github.com/carstene1ns/3ds-bannertool/releases>（Steveice10 版のバックアップ。CMake で `bannertool` をビルド）
+
+```bash
+mkdir -p tools/bin && cp /path/to/makerom /path/to/bannertool tools/bin/
+```
+
+### 2. ビルド
+
+```bash
+make            # out/hamdoku.3dsx  (Homebrew Launcher 用)
+make cia        # out/hamdoku.cia   (FBI などでインストール)
+make test       # PC 上の単体テスト（3DS ツールチェーン不要）
+```
+
+`out/hamdoku.cia` を SD カードにコピーし、3DS で FBI 等から **SD → 該当ファイル → Install** してください。
+
+## 自動更新のしくみ
+
+```
+起動 ─► update.json を取得(HTTPS) ─► Ed25519 署名を検証 ─► 新しければ「NEW」表示
+                                                         │
+                       アップデート画面で「インストールする」
+                                                         ▼
+   .cia をダウンロードしながら 3DS のインストーラ(AM)へ直接書き込み＋SHA-256 計算
+        サイズ・SHA-256 が署名済み update.json と一致したときだけ確定 ─► 「再起動する」
+```
+
+- **安全性**: 更新情報 `update.json` は開発者の秘密鍵で署名されており、アプリ内の公開鍵 (`source/pubkey.h`) で検証します。
+  署名が合わない／ハッシュが合わない場合は何もインストールしません。そのため、3DS の証明書ストアに
+  GitHub のルート証明書がなく TLS 検証に失敗する場合でも、検証なし接続へフォールバックして問題ありません（内容は署名で保護）。
+- 起動時の自動チェックは アップデート画面で ON/OFF できます。通信は別スレッドで、ゲームは止まりません。
+- インストール中は HOME ボタン／スリープを無効化します。
+- 3DSX（Homebrew Launcher）起動時はチェックのみ可能で、インストールは CIA 版でのみ行えます。
+
+### 配信の設定（最初に 1 回）
+
+1. **更新サーバー URL**は `source/config.h` の `UPDATE_MANIFEST_URL` に設定済みです
+   （`https://github.com/Monta0127/hamdoku-3ds/releases/latest/download/update.json`）。
+   フォークして使う場合は、この URL を自分のリポジトリに変えてビルドしてください（`make UPDATE_URL=...` でも指定できます）。
+   ビルド済みアプリを書き換えたくない場合は、SD カードの `3ds/hamdoku/update_url.txt` に URL を 1 行書いても上書きできます。
+2. **署名鍵**は作成済みです（`keys/update_signing.key`＝秘密鍵、`source/pubkey.h`＝公開鍵）。
+   秘密鍵は **絶対に公開せず、バックアップしてください**（`.gitignore` 済み）。
+   失くす／作り直すと、すでに配布したアプリは新しい更新を検証できなくなります。
+   鍵を作り直す場合: `python3 tools/keygen.py --force`
+
+### 新バージョンの出し方
+
+```bash
+echo 1.1.2 > VERSION
+make release UPDATE_BASE_URL=https://github.com/Monta0127/hamdoku-3ds/releases/download/v1.1.2 NOTES="更新内容"
+# → out/hamdoku.cia と、署名済みの out/update.json ができる
+```
+
+GitHub で `v1.1.2` のリリースを作り、`hamdoku.cia` と `update.json` の **2 つを添付**すれば、
+既存の利用者は次回起動時に更新通知を受け取ります（`releases/latest/download/update.json` は常に最新リリースを指します）。
+`update.json` の `cia_url` はそのバージョンのタグ（`/releases/download/vX.Y.Z/hamdoku.cia`）を指すこと。
+
+## ファイル構成
+
+```
+source/main.c       ゲーム本体・画面
+source/queens.c     盤面ルール判定・ヒント・パズルバンク（source/puzzle_bank.h は tools/gen_bank.sh で生成）
+source/updater.c    HTTPS 取得・AM への CIA ストリーミングインストール
+source/manifest.c   update.json 解析・署名検証・バージョン比較
+source/ed25519.c, sha.c   署名検証 / SHA-256・512
+source/ui.c         citro2d 描画・ハムスター
+resources/          app.rsf, アイコン, バナー（tools/gen_assets.py で再生成可）
+tools/              keygen.py, make_update_json.py, ed25519_ref.py, gen_assets.py
+tests/              PC 上で動く単体テスト（make test）
+```
+
+## 動作確認の状況（正直なところ）
+
+- ✅ `make test`（PC 上）: SHA-256/512、Ed25519 署名検証（RFC 8032 ベクタ＋改ざん検出）、update.json 解析、Queens エンジン（バンク全問が一意解・論理で解けること、回転/反転後も有効なこと）
+- ✅ `make`（ARM 向けコンパイル＆リンク）→ `out/hamdoku.3dsx`
+- ✅ `make cia` → `out/hamdoku.cia`（makerom が受理。CIA ヘッダ/TMD を解析し、タイトル ID `0004000005A7C100` がアプリ内定数と一致することを確認）
+- ✅ `make release` で作った署名付き update.json を、アプリと同じ C コードで検証 → 署名 OK・サイズ/SHA-256 一致
+- ✅ 実機（CFW 環境）で **CIA のインストールと起動**を確認（RSF の権限不足による起動クラッシュは修正済み）。
+- ⚠️ 未確認: **実際のネットワーク経由の更新**（GitHub Releases からの取得→インストール→再起動）。
+  実機で問題があれば、症状（どの画面で何が起きたか）を教えてください。
+
+### この Mac での開発環境メモ
+
+pacman（`sudo dkp-pacman -S 3ds-dev`）の代わりに、公式 GitHub のソースから libctru / citro3d / citro2d を
+`~/.local/devkitpro-3ds` にビルドして使っています（picasso・3dsxtool・smdhtool も同様）。
+
+```bash
+export DEVKITPRO=$HOME/.local/devkitpro-3ds
+export DEVKITARM=/opt/devkitpro/devkitARM
+make
+```
+
+`tools/bin/` に makerom v0.19.0（Project_CTR 公式の macOS arm64 版）と bannertool 1.2.3（carstene1ns/3ds-bannertool のソースを
+clang++ でビルド。clang が受け付けない可変長配列の初期化 1 行だけ `u8 pad[4] = {0};` に直しています）を置いています。
+
+### CIA が起動時に「The SD card was removed」で落ちる場合
+
+CIA は 3DSX と違い、`resources/app.rsf` の権限どおりにしか SD カードやサービスを使えません。
+SD への書き込み権限（`DirectSdmcWrite`）などが足りないと、この ErrDisp が出ます。
+`app.rsf` は実績のある Universal-Updater の権限セットに合わせてあります。
+それでも出る場合は、FBI で **SD** にインストールしているか（NAND ではなく）と、古い版を一度削除して入れ直したかを確認してください。

@@ -1,0 +1,461 @@
+#include "updater.h"
+#include "config.h"
+#include "manifest.h"
+#include "pubkey.h"
+#include "sha.h"
+
+#include <3ds.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define HTTP_CHUNK      (32 * 1024)
+#define MANIFEST_MAX    (16 * 1024)
+#define MAX_REDIRECTS   8
+#define WORKER_STACK    (128 * 1024)
+
+/* ------------------------------------------------------------ shared state */
+
+static LightLock   g_lock;
+static UpdInfo     g_info;
+static Thread      g_thread;
+static volatile bool g_busy;
+static volatile bool g_cancel;
+static bool        g_inited;
+static bool        g_http_up;
+static UpdateManifest g_manifest;   /* valid while state >= UPD_AVAILABLE */
+static volatile uint32_t g_http_bytes;
+
+static void set_state(UpdState s)
+{
+    LightLock_Lock(&g_lock);
+    g_info.state = s;
+    LightLock_Unlock(&g_lock);
+}
+
+static void set_error(const char *msg, Result rc)
+{
+    LightLock_Lock(&g_lock);
+    if (rc)
+        snprintf(g_info.error, sizeof(g_info.error), "%s (0x%08lX)", msg, (unsigned long)rc);
+    else
+        snprintf(g_info.error, sizeof(g_info.error), "%s", msg);
+    g_info.state = UPD_ERROR;
+    LightLock_Unlock(&g_lock);
+}
+
+static void set_progress(uint32_t done, uint32_t total)
+{
+    LightLock_Lock(&g_lock);
+    g_info.downloaded = done;
+    g_info.total = total;
+    LightLock_Unlock(&g_lock);
+}
+
+void updater_get(UpdInfo *out)
+{
+    LightLock_Lock(&g_lock);
+    *out = g_info;
+    LightLock_Unlock(&g_lock);
+}
+
+/* ------------------------------------------------------------ URL config */
+
+static void manifest_url(char *out, size_t cap)
+{
+    char line[400] = {0};
+    FILE *f = fopen(URL_OVERRIDE_PATH, "r");
+    if (f) {
+        if (fgets(line, sizeof(line), f)) {
+            size_t n = strlen(line);
+            while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' ||
+                         line[n - 1] == '\t'))
+                line[--n] = 0;
+        }
+        fclose(f);
+        if (!strncmp(line, "https://", 8)) {
+            snprintf(out, cap, "%s", line);
+            return;
+        }
+    }
+    snprintf(out, cap, "%s", UPDATE_MANIFEST_URL);
+}
+
+bool updater_configured(void)
+{
+    char url[400];
+    manifest_url(url, sizeof(url));
+    if (strstr(url, UPDATE_URL_PLACEHOLDER)) return false;
+    if (strncmp(url, "https://", 8) != 0) return false;
+    return !pubkey_is_unset(UPDATE_PUBKEY);
+}
+
+/* ------------------------------------------------------------ HTTP */
+
+typedef bool (*SinkFn)(const uint8_t *data, uint32_t len, void *user);
+
+#define ERR_BAD_STATUS  ((Result)0xE0000001)
+#define ERR_NO_LOCATION ((Result)0xE0000002)
+#define ERR_ABORTED     ((Result)0xE0000003)
+#define ERR_NOMEM       ((Result)0xE0000004)
+
+/* Builds an absolute URL from a Location header (absolute or host-relative). */
+static void resolve_location(const char *base, const char *loc, char *out, size_t cap)
+{
+    if (!strncmp(loc, "http://", 7) || !strncmp(loc, "https://", 8)) {
+        snprintf(out, cap, "%s", loc);
+    } else if (loc[0] == '/') {
+        const char *host = strstr(base, "://");
+        size_t n = host ? (size_t)(strchr(host + 3, '/') ? strchr(host + 3, '/') - base : (long)strlen(base))
+                        : 0;
+        snprintf(out, cap, "%.*s%s", (int)n, base, loc);
+    } else {
+        snprintf(out, cap, "%s", loc);
+    }
+}
+
+static Result http_fetch(const char *start_url, bool insecure, SinkFn sink, void *user,
+                         u32 *status_out)
+{
+    char url[512], loc[512];
+    uint8_t *buf = malloc(HTTP_CHUNK);
+    Result result = 0;
+
+    if (!buf) return ERR_NOMEM;
+    snprintf(url, sizeof(url), "%s", start_url);
+
+    for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        httpcContext ctx;
+        u32 status = 0;
+        Result rc = httpcOpenContext(&ctx, HTTPC_METHOD_GET, url, 1);
+        if (R_FAILED(rc)) { result = rc; break; }
+
+        if (insecure) httpcSetSSLOpt(&ctx, SSLCOPT_DisableVerify);
+        httpcSetKeepAlive(&ctx, HTTPC_KEEPALIVE_DISABLED);
+        httpcAddRequestHeaderField(&ctx, "User-Agent", "HamDoku-3DS/" APP_VERSION);
+
+        rc = httpcBeginRequest(&ctx);
+        if (R_SUCCEEDED(rc)) rc = httpcGetResponseStatusCode(&ctx, &status);
+        if (R_FAILED(rc)) {
+            httpcCancelConnection(&ctx);
+            httpcCloseContext(&ctx);
+            result = rc;
+            break;
+        }
+        *status_out = status;
+
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+            memset(loc, 0, sizeof(loc));
+            rc = httpcGetResponseHeader(&ctx, "Location", loc, sizeof(loc) - 1);
+            httpcCloseContext(&ctx);
+            if (R_FAILED(rc) || !loc[0]) { result = ERR_NO_LOCATION; break; }
+            {
+                char next[512];
+                resolve_location(url, loc, next, sizeof(next));
+                snprintf(url, sizeof(url), "%s", next);
+            }
+            if (hop == MAX_REDIRECTS) result = ERR_BAD_STATUS;
+            continue;
+        }
+
+        if (status != 200) {
+            httpcCancelConnection(&ctx);
+            httpcCloseContext(&ctx);
+            result = ERR_BAD_STATUS;
+            break;
+        }
+
+        /* body */
+        for (;;) {
+            u32 got = 0;
+            rc = httpcDownloadData(&ctx, buf, HTTP_CHUNK, &got);
+            if (got) {
+                g_http_bytes += got;
+                if (!sink(buf, got, user)) {
+                    httpcCancelConnection(&ctx);
+                    httpcCloseContext(&ctx);
+                    result = ERR_ABORTED;
+                    goto out;
+                }
+            }
+            if (g_cancel) {
+                httpcCancelConnection(&ctx);
+                httpcCloseContext(&ctx);
+                result = ERR_ABORTED;
+                goto out;
+            }
+            if (rc == (Result)HTTPC_RESULTCODE_DOWNLOADPENDING) continue;
+            break;
+        }
+        httpcCloseContext(&ctx);
+        result = R_FAILED(rc) ? rc : 0;
+        break;
+    }
+out:
+    free(buf);
+    return result;
+}
+
+/* Tries with certificate verification first. Many consoles lack the root
+ * certificate GitHub uses, so on a failure *before any data arrived* we retry
+ * without verification: the content is authenticated by the Ed25519-signed
+ * manifest + SHA-256 anyway, TLS only adds privacy here. */
+static Result http_get(const char *url, SinkFn sink, void *user, u32 *status_out)
+{
+    Result rc;
+    g_http_bytes = 0;
+    *status_out = 0;
+    rc = http_fetch(url, false, sink, user, status_out);
+    if (R_FAILED(rc) && rc != ERR_BAD_STATUS && rc != ERR_ABORTED && g_http_bytes == 0 && !g_cancel) {
+        *status_out = 0;
+        rc = http_fetch(url, true, sink, user, status_out);
+    }
+    return rc;
+}
+
+/* ------------------------------------------------------------ check */
+
+typedef struct {
+    char  *data;
+    size_t len;
+} MemSink;
+
+static bool mem_sink(const uint8_t *d, uint32_t n, void *user)
+{
+    MemSink *m = (MemSink *)user;
+    if (m->len + n > MANIFEST_MAX) return false;
+    memcpy(m->data + m->len, d, n);
+    m->len += n;
+    return !g_cancel;
+}
+
+static void explain_http_error(Result rc, u32 status)
+{
+    if (rc == ERR_BAD_STATUS) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "サーバーがエラーを返しました (HTTP %lu)", (unsigned long)status);
+        set_error(msg, 0);
+    } else if (rc == ERR_ABORTED) {
+        set_error("中止しました", 0);
+    } else {
+        set_error("サーバーに接続できません。Wi-Fiを確認してください", rc);
+    }
+}
+
+static void check_worker(void *arg)
+{
+    (void)arg;
+    char url[400];
+    MemSink ms = { malloc(MANIFEST_MAX + 1), 0 };
+    u32 status = 0;
+
+    if (!ms.data) { set_error("メモリ不足です", 0); goto done; }
+    manifest_url(url, sizeof(url));
+    if (!updater_configured()) { set_state(UPD_NOT_CONFIGURED); goto done; }
+
+    set_state(UPD_CHECKING);
+    Result rc = http_get(url, mem_sink, &ms, &status);
+    if (R_FAILED(rc)) { explain_http_error(rc, status); goto done; }
+    ms.data[ms.len] = 0;
+
+    UpdateManifest m;
+    if (manifest_parse(ms.data, ms.len, &m) != 0) {
+        set_error("更新情報の形式が正しくありません", 0);
+        goto done;
+    }
+    if (!manifest_verify(&m, UPDATE_PUBKEY)) {
+        set_error("更新情報の署名を確認できません。更新を中止しました", 0);
+        goto done;
+    }
+
+    if (version_compare(m.version, APP_VERSION) > 0) {
+        g_manifest = m;
+        LightLock_Lock(&g_lock);
+        snprintf(g_info.latest, sizeof(g_info.latest), "%s", m.version);
+        snprintf(g_info.notes, sizeof(g_info.notes), "%s", m.notes);
+        g_info.total = m.size;
+        g_info.downloaded = 0;
+        g_info.state = UPD_AVAILABLE;
+        LightLock_Unlock(&g_lock);
+    } else {
+        LightLock_Lock(&g_lock);
+        snprintf(g_info.latest, sizeof(g_info.latest), "%s", m.version);
+        g_info.state = UPD_UP_TO_DATE;
+        LightLock_Unlock(&g_lock);
+    }
+done:
+    free(ms.data);
+    g_busy = false;
+}
+
+/* ------------------------------------------------------------ install */
+
+typedef struct {
+    Handle   cia;
+    bool     started;
+    uint64_t offset;
+    Sha256   sha;
+    Result   fail_rc;
+    const char *fail_msg;
+} InstallCtx;
+
+static bool install_sink(const uint8_t *d, uint32_t n, void *user)
+{
+    InstallCtx *ic = (InstallCtx *)user;
+    u32 written = 0;
+    Result rc;
+
+    if (!ic->started) {
+        rc = AM_StartCiaInstall(MEDIATYPE_SD, &ic->cia);
+        if (R_FAILED(rc)) {
+            ic->fail_rc = rc;
+            ic->fail_msg = "インストーラーを開始できません";
+            return false;
+        }
+        ic->started = true;
+        sha256_init(&ic->sha);
+        set_state(UPD_DOWNLOADING);
+    }
+    if (ic->offset + n > g_manifest.size) {
+        ic->fail_msg = "ファイルが想定より大きいため中止しました";
+        return false;
+    }
+    sha256_update(&ic->sha, d, n);
+    rc = FSFILE_Write(ic->cia, &written, ic->offset, d, n, 0);
+    if (R_FAILED(rc) || written != n) {
+        ic->fail_rc = rc;
+        ic->fail_msg = "インストールデータを書き込めません (SDカードの空き容量?)";
+        return false;
+    }
+    ic->offset += n;
+    set_progress((uint32_t)ic->offset, g_manifest.size);
+    return !g_cancel;
+}
+
+static void install_worker(void *arg)
+{
+    (void)arg;
+    InstallCtx ic;
+    u32 status = 0;
+    Result rc;
+    bool am_up = false;
+
+    memset(&ic, 0, sizeof(ic));
+    set_progress(0, g_manifest.size);
+
+    rc = amInit();
+    if (R_FAILED(rc)) {
+        set_error("インストーラー(am)を利用できません", rc);
+        goto done;
+    }
+    am_up = true;
+
+    rc = http_get(g_manifest.url, install_sink, &ic, &status);
+    if (R_FAILED(rc)) {
+        if (ic.started) AM_CancelCIAInstall(ic.cia);
+        if (ic.fail_msg) set_error(ic.fail_msg, ic.fail_rc);
+        else explain_http_error(rc, status);
+        goto done;
+    }
+    if (!ic.started) { set_error("ダウンロードしたデータが空です", 0); goto done; }
+
+    set_state(UPD_VERIFYING);
+    if (ic.offset != g_manifest.size) {
+        AM_CancelCIAInstall(ic.cia);
+        set_error("ファイルサイズが更新情報と一致しません", 0);
+        goto done;
+    }
+    {
+        uint8_t digest[32];
+        char hex[65];
+        sha256_final(&ic.sha, digest);
+        sha256_to_hex(digest, hex);
+        if (strcmp(hex, g_manifest.sha256) != 0) {
+            AM_CancelCIAInstall(ic.cia);
+            set_error("ダウンロードの検証(SHA-256)に失敗しました。何もインストールしていません", 0);
+            goto done;
+        }
+    }
+
+    set_state(UPD_INSTALLING);
+    rc = AM_FinishCiaInstall(ic.cia);
+    if (R_FAILED(rc)) {
+        set_error("インストールに失敗しました", rc);
+        goto done;
+    }
+    set_state(UPD_DONE);
+
+done:
+    if (am_up) amExit();
+    g_busy = false;
+}
+
+/* ------------------------------------------------------------ control */
+
+static void start_worker(ThreadFunc fn)
+{
+    if (!g_inited || g_busy) return;
+    if (g_thread) {
+        threadJoin(g_thread, U64_MAX);
+        threadFree(g_thread);
+        g_thread = NULL;
+    }
+    g_cancel = false;
+    g_busy = true;
+    {
+        s32 prio = 0x30;
+        svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+        g_thread = threadCreate(fn, NULL, WORKER_STACK, prio + 1, -2, false);
+    }
+    if (!g_thread) {
+        g_busy = false;
+        set_error("通信スレッドを作成できません", 0);
+    }
+}
+
+void updater_check(void)
+{
+    if (g_busy) return;
+    if (!g_http_up) { set_error("通信機能を初期化できません", 0); return; }
+    if (!updater_configured()) { set_state(UPD_NOT_CONFIGURED); return; }
+    set_state(UPD_CHECKING);
+    start_worker(check_worker);
+}
+
+void updater_install(void)
+{
+    UpdInfo cur;
+    updater_get(&cur);
+    if (g_busy || cur.state != UPD_AVAILABLE || !cur.can_install) return;
+    set_state(UPD_DOWNLOADING);
+    start_worker(install_worker);
+}
+
+void updater_cancel(void)
+{
+    g_cancel = true;
+}
+
+void updater_init(void)
+{
+    LightLock_Init(&g_lock);
+    memset(&g_info, 0, sizeof(g_info));
+    g_info.state = UPD_IDLE;
+    g_info.can_install = !envIsHomebrew();
+    g_http_up = R_SUCCEEDED(httpcInit(0));
+    g_inited = true;
+}
+
+void updater_exit(void)
+{
+    if (!g_inited) return;
+    g_cancel = true;
+    if (g_thread) {
+        threadJoin(g_thread, 8ULL * 1000 * 1000 * 1000); /* 8 s */
+        if (!g_busy) threadFree(g_thread);
+        g_thread = NULL;
+    }
+    if (g_http_up) httpcExit();
+    g_http_up = false;
+    g_inited = false;
+}
