@@ -35,6 +35,6 @@ PY
 $CC $CFLAGS -o "$OUT/manifest" test_manifest.c ../source/manifest.c ../source/ed25519.c ../source/sha.c
 "$OUT/manifest" "$OUT/update.json"
 
-$CC $CFLAGS -o "$OUT/queens" test_queens.c ../tools/queens_gen.c ../source/queens.c
+$CC $CFLAGS -o "$OUT/queens" test_queens.c queens_gen.c ../source/queens.c
 "$OUT/queens"
 echo "ALL HOST TESTS PASSED"

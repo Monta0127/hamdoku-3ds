@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "../tools/queens_gen.h"
+#include "queens_gen.h"
 #include "../source/puzzle_bank.h"
 
 static int fails = 0;
