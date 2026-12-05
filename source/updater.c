@@ -3,6 +3,7 @@
 #include "manifest.h"
 #include "pubkey.h"
 #include "sha.h"
+#include "tlsget.h"
 
 #include <3ds.h>
 #include <stdio.h>
@@ -25,6 +26,9 @@ static bool        g_inited;
 static bool        g_http_up;
 static UpdateManifest g_manifest;   /* valid while state >= UPD_AVAILABLE */
 static volatile uint32_t g_http_bytes;
+static bool        g_tls_up;
+static char        g_tls_diag[96];   /* why the mbedtls path failed (shown in the error text) */
+static Result      g_httpc_rc;       /* last httpc failure */
 
 static void set_state(UpdState s)
 {
@@ -98,6 +102,7 @@ typedef bool (*SinkFn)(const uint8_t *data, uint32_t len, void *user);
 #define ERR_NO_LOCATION ((Result)0xE0000002)
 #define ERR_ABORTED     ((Result)0xE0000003)
 #define ERR_NOMEM       ((Result)0xE0000004)
+#define ERR_TLS         ((Result)0xE0000005)
 
 /* Builds an absolute URL from a Location header (absolute or host-relative). */
 static void resolve_location(const char *base, const char *loc, char *out, size_t cap)
@@ -196,20 +201,41 @@ out:
     return result;
 }
 
-/* Tries with certificate verification first. Many consoles lack the root
- * certificate GitHub uses, so on a failure *before any data arrived* we retry
- * without verification: the content is authenticated by the Ed25519-signed
- * manifest + SHA-256 anyway, TLS only adds privacy here. */
+/* Transport order:
+ *   1. mbedtls over BSD sockets (tlsget.c): GitHub only accepts modern AEAD cipher
+ *      suites, which the system SSL service (httpc) does not offer.
+ *   2. httpc with certificate verification, 3. httpc without (only if 1 failed
+ *      before any data arrived). Verification is not needed for safety: the
+ *      content is authenticated by the Ed25519-signed manifest + SHA-256. */
 static Result http_get(const char *url, SinkFn sink, void *user, u32 *status_out)
 {
     Result rc;
     g_http_bytes = 0;
     *status_out = 0;
+    g_tls_diag[0] = 0;
+    g_httpc_rc = 0;
+
+    if (g_tls_up) {
+        int t = tls_http_get(url, "HamDoku-3DS/" APP_VERSION, sink, user, status_out, &g_cancel,
+                             &g_http_bytes, g_tls_diag, sizeof(g_tls_diag));
+        if (t == TLS_OK) return 0;
+        if (t == TLS_ERR_BAD_STATUS) return ERR_BAD_STATUS;
+        if (t == TLS_ERR_ABORTED) return ERR_ABORTED;
+        if (t == TLS_ERR_NOMEM) return ERR_NOMEM;
+        if (g_http_bytes != 0 || g_cancel) return ERR_TLS;   /* data already consumed: no retry */
+        if (!g_tls_diag[0]) snprintf(g_tls_diag, sizeof(g_tls_diag), "tls error %d", t);
+        *status_out = 0;
+    } else if (!g_tls_diag[0]) {
+        snprintf(g_tls_diag, sizeof(g_tls_diag), "net layer off");
+    }
+
+    if (!g_http_up) return ERR_TLS;
     rc = http_fetch(url, false, sink, user, status_out);
     if (R_FAILED(rc) && rc != ERR_BAD_STATUS && rc != ERR_ABORTED && g_http_bytes == 0 && !g_cancel) {
         *status_out = 0;
         rc = http_fetch(url, true, sink, user, status_out);
     }
+    if (R_FAILED(rc)) g_httpc_rc = rc;
     return rc;
 }
 
@@ -238,7 +264,14 @@ static void explain_http_error(Result rc, u32 status)
     } else if (rc == ERR_ABORTED) {
         set_error("中止しました", 0);
     } else {
-        set_error("サーバーに接続できません。Wi-Fiを確認してください", rc);
+        char msg[200];
+        const char *base = "サーバーに接続できません。Wi-Fiを確認してください";
+        const char *tls = g_tls_diag[0] ? g_tls_diag : "-";
+        if (g_httpc_rc)
+            snprintf(msg, sizeof(msg), "%s\n[%s / httpc 0x%08lX]", base, tls, (unsigned long)g_httpc_rc);
+        else
+            snprintf(msg, sizeof(msg), "%s\n[%s]", base, tls);
+        set_error(msg, 0);
     }
 }
 
@@ -443,6 +476,7 @@ void updater_init(void)
     g_info.state = UPD_IDLE;
     g_info.can_install = !envIsHomebrew();
     g_http_up = R_SUCCEEDED(httpcInit(0));
+    g_tls_up = tls_global_init(g_tls_diag, sizeof(g_tls_diag));
     g_inited = true;
 }
 
@@ -457,5 +491,7 @@ void updater_exit(void)
     }
     if (g_http_up) httpcExit();
     g_http_up = false;
+    tls_global_exit();
+    g_tls_up = false;
     g_inited = false;
 }

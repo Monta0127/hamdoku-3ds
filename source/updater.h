@@ -32,7 +32,7 @@ typedef struct {
     char     notes[240];
     uint32_t downloaded;
     uint32_t total;
-    char     error[160];
+    char     error[240];
     bool     can_install;    /* false when launched as .3dsx from the Homebrew Launcher */
 } UpdInfo;
 

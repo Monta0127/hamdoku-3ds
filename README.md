@@ -63,6 +63,10 @@ make test       # PC 上の単体テスト（3DS ツールチェーン不要）
         サイズ・SHA-256 が署名済み update.json と一致したときだけ確定 ─► 「再起動する」
 ```
 
+- **通信方式**: 3DS 標準の通信機能（httpc）は古い暗号方式しか使えず、GitHub（`github.com` と、ダウンロード本体の
+  `release-assets.githubusercontent.com`）には接続できません。そのため `source/tlsget.c` が mbedtls（TLS 1.2, ECDHE + AES-GCM）で
+  直接 HTTPS 通信します。mbedtls が失敗した場合のみ httpc にフォールバックします。失敗時は、エラー画面の `[ ]` 内に
+  どの段階で失敗したか（例: `handshake -0x7780`）が表示されます。
 - **安全性**: 更新情報 `update.json` は開発者の秘密鍵で署名されており、アプリ内の公開鍵 (`source/pubkey.h`) で検証します。
   署名が合わない／ハッシュが合わない場合は何もインストールしません。そのため、3DS の証明書ストアに
   GitHub のルート証明書がなく TLS 検証に失敗する場合でも、検証なし接続へフォールバックして問題ありません（内容は署名で保護）。
@@ -116,6 +120,18 @@ tests/              PC 上で動く単体テスト（make test）
 - ✅ 実機（CFW 環境）で **CIA のインストールと起動**を確認（RSF の権限不足による起動クラッシュは修正済み）。
 - ⚠️ 未確認: **実際のネットワーク経由の更新**（GitHub Releases からの取得→インストール→再起動）。
   実機で問題があれば、症状（どの画面で何が起きたか）を教えてください。
+
+### mbedtls のビルド
+
+`dkp-pacman -S 3ds-mbedtls` が使えない環境では、リリース版 mbedtls 3.6.8 を取得して（SHA-256 検証付き）
+3DS 向けにビルドする `tools/build_mbedtls.sh` を使います（設定は `tools/mbedtls/user_config.h`）。
+`tests/tlsget_host.sh [URL]` は、同じ通信コードを PC 上で本物の GitHub に対して試します。
+
+```bash
+export DEVKITPRO=$HOME/.local/devkitpro-3ds DEVKITARM=/opt/devkitpro/devkitARM
+sh tools/build_mbedtls.sh     # 1 回だけ
+sh tests/tlsget_host.sh       # 任意: 公開済み update.json を取得して確認
+```
 
 ### この Mac での開発環境メモ
 

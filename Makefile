@@ -7,7 +7,8 @@
 #   make test     -> host-side unit tests (no 3DS toolchain required)
 #   make clean
 #
-# Requirements: devkitARM + libctru + citro2d/citro3d (dkp-pacman -S 3ds-dev),
+# Requirements: devkitARM + libctru + citro2d/citro3d (dkp-pacman -S 3ds-dev) + mbedtls
+#               (dkp-pacman -S 3ds-mbedtls, or: sh tools/build_mbedtls.sh),
 #               DEVKITPRO / DEVKITARM set in the environment.
 #---------------------------------------------------------------------------------
 .SUFFIXES:
@@ -50,7 +51,7 @@ ifneq ($(strip $(UPDATE_URL)),)
 CFLAGS      += -DUPDATE_MANIFEST_URL=\"$(UPDATE_URL)\"
 endif
 LDFLAGS     := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections -L$(CTRULIB)/lib -L$(PORTLIBS)/lib
-LIBS        := -lcitro2d -lcitro3d -lctru -lm
+LIBS        := -lmbedtls -lmbedx509 -lmbedcrypto -lcitro2d -lcitro3d -lctru -lm
 
 SOURCES     := $(wildcard $(SRCDIR)/*.c)
 OBJECTS     := $(patsubst $(SRCDIR)/%.c,$(BUILD)/%.o,$(SOURCES))
