@@ -65,7 +65,7 @@ static void scenes(void)
     g_toast_timer = 0;
 
     g_state = ST_TITLE; g_save.has_game = 1; both("01_title");
-    g_state = ST_SIZE; both("02_size");
+    g_size_cursor = 3; g_state = ST_SIZE; both("02_size"); g_size_cursor = 0;
 
     /* mid-game board, 8x8, with marks, hamsters and one conflict */
     new_game(8);
@@ -85,7 +85,7 @@ static void scenes(void)
     for (int r = 0; r < 6; r++) g_board.state[r * 10 + g_board.solution[r]] = CELL_HAMSTER;
     g_board.state[7 * 10 + 7] = CELL_MARK;
     both("05_game10");
-    g_state = ST_PAUSE; both("06_pause");
+    g_pause_cursor = 2; g_state = ST_PAUSE; both("06_pause"); g_pause_cursor = 0;
     new_game(7); for (int r = 0; r < 7; r++) g_board.state[r * 7 + g_board.solution[r]] = CELL_HAMSTER;
     g_elapsed_ms = 123000; g_hints = 0; g_new_best = true; g_state = ST_RESULT; both("07_result");
     g_state = ST_HELP; both("08_help");
@@ -94,7 +94,7 @@ static void scenes(void)
     g_state = ST_SETTINGS; both("09_settings_downloading");
     memset(&g_upd, 0, sizeof(g_upd)); g_upd.state = UPD_AVAILABLE; g_upd.can_install = true; strcpy(g_upd.latest, "1.2.0");
     strcpy(g_upd.notes, "言語切り替えを追加しました。"); strcpy(g_upd.notes_en, "Added a language switch.");
-    both("10_settings_available");
+    g_set_cursor = 1; both("10_settings_available"); g_set_cursor = 0;
     memset(&g_upd, 0, sizeof(g_upd)); g_upd.state = UPD_ERROR; g_upd.err = UE_NETWORK;
     strcpy(g_upd.err_detail, "handshake -0x7780 / httpc 0xD8A0A03C"); both("11_settings_error");
     g_state = ST_TITLE; g_upd.state = UPD_AVAILABLE; g_upd.can_install = true; strcpy(g_upd.latest, "1.2.0"); both("12_title_new");

@@ -5,6 +5,23 @@
 CFW 環境の 3DS に **CIA でインストール**して遊ぶパズルゲームです（Meowdoku / LinkedIn Queens と同じルール）。
 **アプリ自動更新**（署名付き・SHA-256 検証つき）を内蔵しています。
 
+## インストール（かんたん）
+
+CFW 環境の 3DS に **FBI** が入っていれば、QR コードを読み取るだけでインストールできます。
+
+<p align="center"><img src="docs/install-qr.png" width="240" alt="hamdoku.cia のインストール用 QR コード"></p>
+
+1. 3DS で **FBI** を起動 → **Remote Install** → **Scan QR Code**
+2. 上の QR コードを（PC の画面などに表示して）3DS のカメラで読み取る
+3. 確認画面で、インストール先に **SD** を選んでインストール
+4. HOME メニューから「Hamdoku」を起動
+
+この QR コードは常に**最新リリースの `hamdoku.cia`**（`https://github.com/Monta0127/hamdoku-3ds/releases/latest/download/hamdoku.cia`）を指すので、
+バージョンが上がっても作り直す必要はありません。インストール後の更新は、ゲーム内の **タイトル > 設定** から行えます。
+
+FBI のバージョンや通信環境によって読み込みに失敗する場合は、[Releases](https://github.com/Monta0127/hamdoku-3ds/releases/latest) から
+`hamdoku.cia` をダウンロードして SD カードにコピーし、FBI の **SD → ファイル → Install CIA** でインストールしてください。
+
 ## ルール
 
 - n×n の盤が n 個の色ブロックに分かれています（5×5〜10×10）。
@@ -19,7 +36,10 @@ CFW 環境の 3DS に **CIA でインストール**して遊ぶパズルゲー�
 | 十字キー / A | ますを移動 / ×→ハム→消す |
 | B / X | 消す / × をつける・はずす |
 | Y / L / R | ヒント / もどす / じどう×（ひかえめな目印）ON・OFF |
-| START | メニュー |
+| START | メニュー（ポーズ） |
+
+メニュー画面（タイトル・おおきさ・ポーズ・設定・クリア）は、十字キーの上下（おおきさは左右も）で選んで **A** で決定、**B** で戻れます。
+ポーズ画面では START / B でゲームに戻ります。
 
 言語（日本語 / English）は **タイトル > 設定** で切り替えられます。初回はゲーム機の言語設定に合わせます（日本語以外は English）。
 ゲーム名は常に「Hamdoku」です。

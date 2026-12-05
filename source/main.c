@@ -57,7 +57,11 @@ static int        g_mood, g_mood_timer;
 static char       g_toast[96];
 static int        g_toast_timer;
 
-static int        g_menu_cursor;
+static int        g_menu_cursor;      /* title */
+static int        g_size_cursor;      /* 0..5 = board sizes, 6 = back */
+static int        g_pause_cursor;
+static int        g_result_cursor;
+static int        g_set_cursor;       /* settings */
 static bool       g_update_prompted;
 static UpdInfo    g_upd;
 
@@ -116,6 +120,27 @@ static bool button(float x, float y, float w, float h, const char *label, float 
     ui_round_rect(x, y + off, w, h - 3, 8, enabled ? bg : COL_BTN_OFF);
     ui_text(label, x + w / 2, y + off + (h - 3) / 2, scale, enabled ? fg : RGB(140, 130, 120), UI_CENTER);
     return enabled && tapped(x, y, w, h);
+}
+
+/* ---- button (key) navigation shared by the menus */
+
+/* A is pressed while item i is the selected one (and enabled). */
+static bool key_pick(int cur, int i, bool enabled)
+{
+    return enabled && cur == i && (g_down & KEY_A);
+}
+
+/* Up / Down move through a vertical list, skipping disabled items. */
+static void menu_nav(int *cur, int count, const bool *enabled)
+{
+    int dir = 0;
+    if (g_down_rep & KEY_DOWN) dir = 1;
+    else if (g_down_rep & KEY_UP) dir = -1;
+    if (!dir) return;
+    for (int k = 1; k <= count; k++) {
+        int i = ((*cur + dir * k) % count + count) % count;
+        if (!enabled || enabled[i]) { *cur = i; return; }
+    }
 }
 
 /* ------------------------------------------------------------ game logic */
@@ -185,6 +210,7 @@ static void finish_game(void)
     save_write(&g_save);
     g_dirty = false;
     set_mood(MOOD_HAPPY, 100000);
+    g_result_cursor = 0;
     g_state = ST_RESULT;
 }
 
@@ -242,7 +268,22 @@ static void move_sel(int dx, int dy)
 static void go_pause(void)
 {
     save_game();
+    g_pause_cursor = 0;
     g_state = ST_PAUSE;
+}
+
+static void enter_size(void)
+{
+    g_size_cursor = (g_size >= Q_MIN && g_size <= Q_MAX) ? g_size - Q_MIN : 0;
+    g_state = ST_SIZE;
+}
+
+/* the useful item first: Install when an update is waiting, otherwise "check" */
+static void enter_settings(void)
+{
+    g_set_cursor = (g_upd.state == UPD_AVAILABLE && g_upd.can_install) ? 1 : 0;
+    g_state = ST_SETTINGS;
+    if (g_upd.state == UPD_IDLE) updater_check();
 }
 
 /* ------------------------------------------------------------ board drawing */
@@ -557,7 +598,7 @@ static void bottom_title(void)
             g_menu_cursor = i;
             g_tap_used = true;
             switch (i) {
-            case 0: g_state = ST_SIZE; break;
+            case 0: enter_size(); break;
             case 1:
                 g_board = g_save.board;
                 g_size = g_board.n;
@@ -571,26 +612,35 @@ static void bottom_title(void)
                 g_state = ST_GAME;
                 break;
             case 2: g_state = ST_HELP; break;
-            case 3: g_state = ST_SETTINGS; if (g_upd.state == UPD_IDLE) updater_check(); break;
+            case 3: enter_settings(); break;
             case 4: g_quit = true; break;
             }
             return;
         }
     }
-    if (g_down_rep & KEY_DOWN) g_menu_cursor = (g_menu_cursor + 1) % 5;
-    if (g_down_rep & KEY_UP) g_menu_cursor = (g_menu_cursor + 4) % 5;
+    menu_nav(&g_menu_cursor, 5, enabled);
 }
 
 static void bottom_size(void)
 {
     char buf[48], tm[16];
+    int c = g_size_cursor;
     ui_target_bottom(COL_BG);
+
+    /* keys: the six sizes form a 2 x 3 grid, "back" is below it */
+    if (g_down_rep & KEY_RIGHT) { if (c < 6 && c % 2 == 0) c++; }
+    if (g_down_rep & KEY_LEFT)  { if (c < 6 && c % 2 == 1) c--; }
+    if (g_down_rep & KEY_DOWN)  { if (c < 4) c += 2; else if (c < 6) c = 6; }
+    if (g_down_rep & KEY_UP)    { if (c == 6) c = 4; else if (c >= 2) c -= 2; }
+    g_size_cursor = c;
+
     for (int i = 0; i < 6; i++) {
         const int n = Q_MIN + i;
         float x = 12 + (float)(i % 2) * 156, y = 10 + (float)(i / 2) * 62;
         Color bg = i < 2 ? COL_GREEN : (i < 4 ? COL_BTN : RGB(226, 120, 90));
+        if (g_size_cursor == i) ui_round_rect(x - 3, y - 3, 154, 60, 11, COL_TEXT);
         snprintf(buf, sizeof(buf), "%d × %d", n, n);
-        if (button(x, y, 148, 54, "", 0.5f, bg, COL_WHITE, true)) {
+        if (button(x, y, 148, 54, "", 0.5f, bg, COL_WHITE, true) || key_pick(g_size_cursor, i, true)) {
             new_game(n);
             return;
         }
@@ -603,7 +653,9 @@ static void bottom_size(void)
         }
         ui_text(buf, x + 74, y + 40, 0.32f, COL_WHITE, UI_CENTER);
     }
-    if (button(100, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
+    if (g_size_cursor == 6) ui_sunflower_seed(82, 216, 9);
+    if (button(100, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) ||
+        key_pick(g_size_cursor, 6, true) || (g_down & KEY_B))
         g_state = ST_TITLE;
 }
 
@@ -641,7 +693,7 @@ static void bottom_game(void)
         save_write(&g_save);
     }
     if (button(236, 168, 80, 36, L("メニュー", "Menu"), 0.45f, COL_BTN, COL_WHITE, true)) go_pause();
-    ui_text(L("タップ: ×→ハム→消す", "Tap: × → hamster → clear"), 276, 220, 0.3f, COL_TEXT_SOFT, UI_CENTER);
+    ui_text_wrapped(L("タップ: ×→ハム→消す", "Tap: × → hamster → clear"), 236, 208, 82, 0.3f, COL_TEXT_SOFT);
 
     /* buttons */
     if (g_down_rep & KEY_UP) move_sel(0, -1);
@@ -659,26 +711,36 @@ static void bottom_game(void)
 
 static void bottom_pause(void)
 {
+    const char *labels[4] = { L("つづける", "Resume"), L("さいしょから やりなおす", "Restart this puzzle"),
+                              L("あたらしいゲーム", "New game"), L("タイトルへ", "Title") };
+    static const float scales[4] = { 0.6f, 0.45f, 0.5f, 0.5f };
+    int chosen = -1;
+
     ui_target_bottom(COL_BG);
     ui_text(L("ポーズ", "Paused"), 160, 30, 0.8f, COL_TEXT, UI_CENTER);
-    if (button(50, 52, 220, 36, L("つづける", "Resume"), 0.6f, COL_BTN, COL_WHITE, true) || (g_down & (KEY_START | KEY_A))) {
+    menu_nav(&g_pause_cursor, 4, NULL);
+    for (int i = 0; i < 4; i++) {
+        float y = 52 + (float)i * 44;
+        bool act = button(50, y, 220, 36, labels[i], scales[i], i == 0 ? COL_BTN : COL_BTN_ALT,
+                          i == 0 ? COL_WHITE : COL_TEXT, true);
+        if (g_pause_cursor == i) ui_sunflower_seed(30, y + 18, 9);
+        if (act) { g_pause_cursor = i; g_tap_used = true; }
+        if (act || key_pick(g_pause_cursor, i, true)) chosen = i;
+    }
+    if (g_down & (KEY_START | KEY_B)) chosen = 0;     /* START / B: back to the game */
+
+    switch (chosen) {
+    case 0:
         g_last_ms = osGetTime();
         g_state = ST_GAME;
-        return;
-    }
-    if (button(50, 96, 220, 36, L("さいしょから やりなおす", "Restart this puzzle"), 0.45f, COL_BTN_ALT, COL_TEXT, true)) {
+        break;
+    case 1:
         restart_board();
         g_last_ms = osGetTime();
         g_state = ST_GAME;
-        return;
-    }
-    if (button(50, 140, 220, 36, L("あたらしいゲーム", "New game"), 0.5f, COL_BTN_ALT, COL_TEXT, true)) {
-        g_state = ST_SIZE;
-        return;
-    }
-    if (button(50, 184, 220, 36, L("タイトルへ", "Title"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B)) {
-        g_state = ST_TITLE;
-        return;
+        break;
+    case 2: enter_size(); break;
+    case 3: g_state = ST_TITLE; break;
     }
 }
 
@@ -686,22 +748,29 @@ static void bottom_result(void)
 {
     QBoard shown = g_board;
     Layout l = board_layout(&shown, 8, 8, 150);
+    const char *labels[3] = { L("もういちど", "Play again"), L("おおきさをえらぶ", "Change size"), L("タイトルへ", "Title") };
+    static const float scales[3] = { 0.5f, 0.4f, 0.45f };
+    int chosen = -1;
 
     ui_target_bottom(COL_BG);
     draw_board(&shown, &l, false, false, false);
     ui_text(L("おめでとう!", "Well done!"), 242, 30, 0.45f, COL_BTN, UI_CENTER);
 
-    if (button(176, 50, 140, 40, L("もういちど", "Play again"), 0.5f, COL_BTN, COL_WHITE, true)) {
-        new_game(g_size);
-        return;
+    menu_nav(&g_result_cursor, 3, NULL);
+    for (int i = 0; i < 3; i++) {
+        float y = 50 + (float)i * 48;
+        bool act = button(176, y, 140, 40, labels[i], scales[i], i == 0 ? COL_BTN : COL_BTN_ALT,
+                          i == 0 ? COL_WHITE : COL_TEXT, true);
+        if (g_result_cursor == i) ui_sunflower_seed(166, y + 20, 8);
+        if (act) { g_result_cursor = i; g_tap_used = true; }
+        if (act || key_pick(g_result_cursor, i, true)) chosen = i;
     }
-    if (button(176, 98, 140, 40, L("おおきさをえらぶ", "Change size"), 0.4f, COL_BTN_ALT, COL_TEXT, true)) {
-        g_state = ST_SIZE;
-        return;
-    }
-    if (button(176, 146, 140, 40, L("タイトルへ", "Title"), 0.45f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B)) {
-        g_state = ST_TITLE;
-        return;
+    if (g_down & KEY_B) chosen = 2;
+
+    switch (chosen) {
+    case 0: new_game(g_size); break;
+    case 1: enter_size(); break;
+    case 2: g_state = ST_TITLE; break;
     }
 }
 
@@ -745,46 +814,58 @@ static void relaunch_after_update(void)
 
 static void bottom_settings(void)
 {
-    ui_target_bottom(COL_BG);
+    char label[64];
     UpdState st = g_upd.state;
     bool busy_check = (st == UPD_CHECKING);
     bool busy_install = (st == UPD_DOWNLOADING || st == UPD_VERIFYING || st == UPD_INSTALLING);
+    const bool can_check = !busy_check && !busy_install && st != UPD_DONE;
+    const bool can_install = st == UPD_DOWNLOADING || st == UPD_DONE || (st == UPD_AVAILABLE && g_upd.can_install);
+    const bool en[6] = { can_check, can_install, !busy_install, !busy_install, true, !busy_install };
+    bool act[6] = { false, false, false, false, false, false };
 
-    if (button(30, 12, 260, 34, L("アップデートをさがす", "Check for updates"), 0.48f, COL_BTN, COL_WHITE,
-               !busy_check && !busy_install && st != UPD_DONE))
-        updater_check();
+    ui_target_bottom(COL_BG);
+    menu_nav(&g_set_cursor, 6, en);
 
-    if (st == UPD_DOWNLOADING) {
-        if (button(30, 50, 260, 34, L("ちゅうし", "Cancel"), 0.48f, COL_BTN_ALT, COL_TEXT, true)) updater_cancel();
-    } else if (st == UPD_DONE) {
-        if (button(30, 50, 260, 34, L("再起動する", "Restart"), 0.48f, COL_GREEN, COL_WHITE, true)) relaunch_after_update();
-    } else {
-        if (button(30, 50, 260, 34, L("インストールする", "Install"), 0.48f, COL_GREEN, COL_WHITE,
-                   st == UPD_AVAILABLE && g_upd.can_install))
-            updater_install();
+    act[0] = button(30, 12, 260, 34, L("アップデートをさがす", "Check for updates"), 0.48f, COL_BTN, COL_WHITE, can_check);
+    if (st == UPD_DOWNLOADING)
+        act[1] = button(30, 50, 260, 34, L("ちゅうし", "Cancel"), 0.48f, COL_BTN_ALT, COL_TEXT, true);
+    else if (st == UPD_DONE)
+        act[1] = button(30, 50, 260, 34, L("再起動する", "Restart"), 0.48f, COL_GREEN, COL_WHITE, true);
+    else
+        act[1] = button(30, 50, 260, 34, L("インストールする", "Install"), 0.48f, COL_GREEN, COL_WHITE, can_install);
+
+    snprintf(label, sizeof(label), L("起動時に自動チェック: %s", "Check at startup: %s"), g_save.auto_update ? "ON" : "OFF");
+    act[2] = button(30, 92, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, en[2]);
+    snprintf(label, sizeof(label), L("じどう×(ひかえめな目印): %s", "Auto × (faint marks): %s"), g_save.auto_x ? "ON" : "OFF");
+    act[3] = button(30, 126, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, en[3]);
+    /* always shown in both languages so it can be found whichever one is active */
+    snprintf(label, sizeof(label), "言語 / Language: %s", g_lang == LANG_EN ? "English" : "日本語");
+    act[4] = button(30, 160, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, en[4]);
+    act[5] = button(100, 198, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, en[5]);
+
+    {   /* selection marker */
+        static const float cy[6] = { 29, 67, 107, 141, 175, 214 };
+        ui_sunflower_seed(g_set_cursor == 5 ? 82 : 16, cy[g_set_cursor], 8);
     }
 
-    {
-        char label[64];
-        snprintf(label, sizeof(label), L("起動時に自動チェック: %s", "Check at startup: %s"), g_save.auto_update ? "ON" : "OFF");
-        if (button(30, 92, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, !busy_install)) {
-            g_save.auto_update ^= 1;
-            save_write(&g_save);
-        }
-        snprintf(label, sizeof(label), L("じどう×(ひかえめな目印): %s", "Auto × (faint marks): %s"), g_save.auto_x ? "ON" : "OFF");
-        if (button(30, 126, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, !busy_install)) {
-            g_save.auto_x ^= 1;
-            save_write(&g_save);
-        }
-        /* always shown in both languages so it can be found whichever one is active */
-        snprintf(label, sizeof(label), "言語 / Language: %s", g_lang == LANG_EN ? "English" : "日本語");
-        if (button(30, 160, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, true)) {
-            g_save.lang = (uint8_t)(g_lang == LANG_EN ? LANG_PREF_JA : LANG_PREF_EN);
-            g_lang = lang_from_pref(g_save.lang);
-            save_write(&g_save);
-        }
+    for (int i = 0; i < 6; i++) {
+        if (act[i]) { g_set_cursor = i; g_tap_used = true; }
+        if (key_pick(g_set_cursor, i, en[i])) act[i] = true;
     }
-    if (button(100, 198, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, !busy_install) || (!busy_install && (g_down & KEY_B)))
+    if (act[0]) updater_check();
+    if (act[1]) {
+        if (st == UPD_DOWNLOADING) updater_cancel();
+        else if (st == UPD_DONE) relaunch_after_update();
+        else updater_install();
+    }
+    if (act[2]) { g_save.auto_update ^= 1; save_write(&g_save); }
+    if (act[3]) { g_save.auto_x ^= 1; save_write(&g_save); }
+    if (act[4]) {
+        g_save.lang = (uint8_t)(g_lang == LANG_EN ? LANG_PREF_JA : LANG_PREF_EN);
+        g_lang = lang_from_pref(g_save.lang);
+        save_write(&g_save);
+    }
+    if (act[5] || (!busy_install && (g_down & KEY_B)))
         g_state = ST_TITLE;
 }
 
@@ -859,7 +940,7 @@ int main(void)
         sync_power_policy();
         if (g_state == ST_TITLE && !g_update_prompted && g_upd.state == UPD_AVAILABLE && g_upd.can_install) {
             g_update_prompted = true;
-            g_state = ST_SETTINGS;
+            enter_settings();
         }
 
         update_timers();

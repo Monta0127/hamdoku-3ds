@@ -12,10 +12,22 @@ is the same in every language.
 
 ## Install (players)
 
-1. Download `hamdoku.cia` from the [latest release](https://github.com/Monta0127/hamdoku-3ds/releases/latest).
-2. Copy it to the SD card and install it with FBI (or similar): **SD → the file → Install CIA**. Install to **SD**.
-3. Launch Hamdoku from the HOME Menu. From then on, updates arrive inside the game:
-   **Title > Settings > Check for updates > Install**. Only the single `.cia` file is ever needed.
+If your 3DS has **FBI**, you can install by scanning this QR code:
+
+<p align="center"><img src="docs/install-qr.png" width="240" alt="QR code to install hamdoku.cia"></p>
+
+1. On the 3DS, open **FBI → Remote Install → Scan QR Code**.
+2. Scan the QR code above (show this page on a PC screen).
+3. On the confirmation screen, choose **SD** as the destination and install.
+4. Launch **Hamdoku** from the HOME Menu.
+
+The QR code always points to the **latest release's `hamdoku.cia`**
+(`https://github.com/Monta0127/hamdoku-3ds/releases/latest/download/hamdoku.cia`), so it never needs to be regenerated.
+After that, updates arrive inside the game: **Title > Settings > Check for updates > Install**.
+
+If the QR install fails (depends on your FBI version and network), download `hamdoku.cia` from the
+[latest release](https://github.com/Monta0127/hamdoku-3ds/releases/latest), copy it to the SD card and install it with FBI
+(**SD → the file → Install CIA**, destination **SD**).
 
 `hamdoku.3dsx` also works from the Homebrew Launcher (it can check for updates but cannot install them;
 installing needs the CIA version).
@@ -35,7 +47,10 @@ installing needs the CIA version).
 | D-pad / A | Move the cursor / cycle × → hamster → clear |
 | B / X | Clear / toggle × |
 | Y / L / R | Hint / undo / toggle "auto ×" (faint marks on cells a hamster rules out) |
-| START | Menu |
+| START | Menu (pause) |
+
+Menus (title, size, pause, settings, results) can be driven with the buttons: D-pad Up/Down (and Left/Right on the size
+screen) to choose, **A** to confirm, **B** to go back. On the pause screen START / B returns to the game.
 
 Progress is saved automatically (`sdmc:/3ds/hamdoku/save.dat`); use **Continue** to resume.
 
