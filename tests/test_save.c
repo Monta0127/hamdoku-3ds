@@ -61,6 +61,7 @@ int main(void)
     /* new file round trip */
     {
         save_defaults(&s);
+        s.theme = 2; s.bgm_off = 1; s.sfx_off = 1;
         s.lang = 1; s.streak[MODE_NORMAL] = 5; s.streak_best[MODE_NORMAL] = 9; s.streak[MODE_DUO] = 2; s.streak_best[MODE_DUO] = 3;
         s.best_time[MODE_DUO][10] = 321; s.wins[MODE_DUO][9] = 6;
         queens_new_game_mode(&s.board, MODE_DUO, 9, NULL);
@@ -69,6 +70,7 @@ int main(void)
         SaveData t;
         CHECK(save_load(&t), "reload");
         CHECK(!memcmp(&s, &t, sizeof(s)), "round trip differs");
+        CHECK(t.theme == 2 && t.bgm_off == 1 && t.sfx_off == 1, "sound and theme settings");
         CHECK(t.board.k == 2 && t.mistakes == 2 && t.no_record == 1 && t.streak[MODE_DUO] == 2 && t.streak_best[MODE_NORMAL] == 9, "fields");
         /* a damaged game is dropped, statistics survive */
         t.board.region[0] = 99;

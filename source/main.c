@@ -4,14 +4,17 @@
  * row, every column and every coloured region; hamsters may not touch each
  * other, not even diagonally. */
 #include <3ds.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio.h"
 #include "config.h"
 #include "lang.h"
 #include "queens.h"
 #include "save.h"
+#include "synth.h"
 #include "ui.h"
 #include "updater.h"
 
@@ -26,7 +29,9 @@ typedef enum {
     ST_RESULT,
     ST_FAILED,
     ST_HELP,
-    ST_SETTINGS
+    ST_SETTINGS,
+    ST_UPDATE,
+    ST_TUTORIAL
 } State;
 
 #define MISTAKE_LIMIT 3     /* wrong hamsters before the player is disqualified */
@@ -85,7 +90,10 @@ static int        g_failed_cursor;
 static int        g_help_page;
 static int        g_pause_cursor;
 static int        g_result_cursor;
-static int        g_set_cursor;       /* settings */
+static int        g_set_cursor;       /* settings: 0-5 toggles (2 per row), 6 = updates, 7 = back */
+static int        g_set_col;
+static int        g_upd_cursor;       /* update screen */
+static State      g_update_back = ST_SETTINGS;
 static bool       g_update_prompted;
 static UpdInfo    g_upd;
 
@@ -144,16 +152,23 @@ static bool tapped(float x, float y, float w, float h)
     return false;
 }
 
+static void sfx(int id) { audio_play(id); }
+
+static void top_tutorial(void);
+static void tutorial_start(void);
+
 /* draws a button, returns true on the frame it is tapped */
 static bool button(float x, float y, float w, float h, const char *label, float scale,
                    Color bg, Color fg, bool enabled)
 {
     bool pressed = enabled && hit(x, y, w, h);
     float off = pressed ? 3.0f : 0.0f;
-    ui_round_rect(x, y + 3, w, h - 3, 8, enabled ? COL_BTN_SIDE : RGB(180, 170, 158));
+    ui_round_rect(x, y + 3, w, h - 3, 8, enabled ? COL_BTN_SIDE : COL_BTN_OFF_SIDE);
     ui_round_rect(x, y + off, w, h - 3, 8, enabled ? bg : COL_BTN_OFF);
-    ui_text(label, x + w / 2, y + off + (h - 3) / 2, scale, enabled ? fg : RGB(140, 130, 120), UI_CENTER);
-    return enabled && tapped(x, y, w, h);
+    ui_text(label, x + w / 2, y + off + (h - 3) / 2, scale, enabled ? fg : COL_TEXT_OFF, UI_CENTER);
+    bool t = enabled && tapped(x, y, w, h);
+    if (t) sfx(SFX_SELECT);
+    return t;
 }
 
 /* ---- button (key) navigation shared by the menus */
@@ -161,7 +176,9 @@ static bool button(float x, float y, float w, float h, const char *label, float 
 /* A is pressed while item i is the selected one (and enabled). */
 static bool key_pick(int cur, int i, bool enabled)
 {
-    return enabled && cur == i && (g_down & KEY_A);
+    bool pick = enabled && cur == i && (g_down & KEY_A);
+    if (pick) sfx(SFX_SELECT);
+    return pick;
 }
 
 /* Up / Down move through a vertical list, skipping disabled items. */
@@ -173,7 +190,7 @@ static void menu_nav(int *cur, int count, const bool *enabled)
     if (!dir) return;
     for (int k = 1; k <= count; k++) {
         int i = ((*cur + dir * k) % count + count) % count;
-        if (!enabled || enabled[i]) { *cur = i; return; }
+        if (!enabled || enabled[i]) { *cur = i; sfx(SFX_MOVE); return; }
     }
 }
 
@@ -261,6 +278,7 @@ static void finish_game(void)
     g_save.failed = 0;
     save_write(&g_save);
     g_dirty = false;
+    sfx(SFX_CLEAR);
     set_mood(MOOD_HAPPY, 100000);
     g_result_cursor = 0;
     g_state = ST_RESULT;
@@ -287,6 +305,7 @@ static void disqualify(void)
     g_failed_cursor = 0;
     set_mood(MOOD_WORRY, 100000);
     save_game();
+    sfx(SFX_FAIL);
     g_state = ST_FAILED;
 }
 
@@ -296,6 +315,7 @@ static void wrong_move(void)
     set_mood(MOOD_WORRY, 90);
     if (g_norecord) {
         toast_bad(L("そこは ちがうよ", "Not there!"));
+        sfx(SFX_MISTAKE);
         return;
     }
     g_mistakes++;
@@ -303,6 +323,7 @@ static void wrong_move(void)
     snprintf(msg, sizeof(msg), L("ミス! %d / %d", "Mistake! %d / %d"), g_mistakes, MISTAKE_LIMIT);
     toast_bad(msg);
     if (g_mistakes >= MISTAKE_LIMIT) disqualify();
+    else sfx(SFX_MISTAKE);
 }
 
 /* Sets a cell. A hamster on a wrong cell counts as a mistake and turns into a x instead. */
@@ -317,6 +338,7 @@ static void apply_cell(int idx, int st)
     }
     g_board.state[idx] = (uint8_t)st;
     after_change(idx);
+    if (g_state == ST_GAME) sfx(st == CELL_HAMSTER ? SFX_PLACE : (st == CELL_MARK ? SFX_MARK : SFX_ERASE));
 }
 
 /* empty -> x -> hamster -> empty */
@@ -338,6 +360,7 @@ static void do_hint(void)
     if (idx < 0) { g_undo_n--; return; }
     g_sel = idx;
     g_hints++;
+    sfx(SFX_HINT);
     toast(L("ヒント: ハムスターを1匹おいたよ (ベスト記録の対象外)", "Hint: placed a hamster (no best-time record)"));
     after_change(idx);
 }
@@ -377,11 +400,19 @@ static void enter_size(void)
 /* the useful item first: Install when an update is waiting, otherwise "check" */
 static void enter_settings(void)
 {
-    g_set_cursor = (g_upd.state == UPD_AVAILABLE && g_upd.can_install) ? 1 : 0;
+    g_set_cursor = 0;
+    g_set_col = 0;
     g_state = ST_SETTINGS;
-    if (g_upd.state == UPD_IDLE) updater_check();
 }
 
+/* the update screen; `back` is where its Back button returns to */
+static void enter_update(State back)
+{
+    g_update_back = back;
+    g_upd_cursor = (g_upd.state == UPD_AVAILABLE && g_upd.can_install) ? 1 : 0;
+    g_state = ST_UPDATE;
+    if (g_upd.state == UPD_IDLE) updater_check();
+}
 /* ------------------------------------------------------------ board drawing */
 
 typedef struct { int n, cs; float x, y; } Layout;
@@ -401,7 +432,7 @@ static void draw_board(const QBoard *b, const Layout *l, bool show_cursor, bool 
 {
     const int n = b->n;
     const float cs = (float)l->cs;
-    const Color dark = RGB(70, 46, 32);
+    const Color dark = COL_BOARD;
     uint8_t conflict[Q_CELLS];
 
     if (show_conflicts) queens_find_conflicts(b, conflict);
@@ -417,8 +448,8 @@ static void draw_board(const QBoard *b, const Layout *l, bool show_cursor, bool 
 
     /* thin cell lines */
     for (int k = 1; k < n; k++) {
-        ui_rect(l->x + (float)k * cs - 0.5f, l->y, 1.0f, cs * n, RGBA(70, 46, 32, 70));
-        ui_rect(l->x, l->y + (float)k * cs - 0.5f, cs * n, 1.0f, RGBA(70, 46, 32, 70));
+        ui_rect(l->x + (float)k * cs - 0.5f, l->y, 1.0f, cs * n, BOARD_A(70));
+        ui_rect(l->x, l->y + (float)k * cs - 0.5f, cs * n, 1.0f, BOARD_A(70));
     }
     /* bold borders between regions */
     for (int r = 0; r < n; r++)
@@ -435,9 +466,9 @@ static void draw_board(const QBoard *b, const Layout *l, bool show_cursor, bool 
         if (b->state[i] == CELL_HAMSTER) {
             ui_hamster_icon(cx, cy, cs, conflict[i] != 0);
         } else if (b->state[i] == CELL_MARK) {
-            ui_cross(cx, cy, cs * 0.2f, cs * 0.07f + 1.0f, RGBA(70, 46, 32, 215));
+            ui_cross(cx, cy, cs * 0.2f, cs * 0.07f + 1.0f, BOARD_A(215));
         } else if (auto_x && queens_is_attacked(b, i)) {
-            ui_cross(cx, cy, cs * 0.14f, 1.5f, RGBA(70, 46, 32, 90));
+            ui_cross(cx, cy, cs * 0.14f, 1.5f, BOARD_A(90));
         }
     }
 
@@ -490,6 +521,14 @@ static void top_title(void)
     ui_text(L("ハムスター ならべパズル", "Hamster Queens Puzzle"), 290, 128, 0.42f, COL_TEXT, UI_CENTER);
     snprintf(ver, sizeof(ver), "Ver %s", APP_VERSION);
     ui_text(ver, 384, 160, 0.4f, COL_TEXT_SOFT, UI_RIGHT);
+    {   /* never played yet: point at the tutorial */
+        unsigned total = 0;
+        for (int m = 0; m < MODE_COUNT; m++) for (int n = 0; n <= Q_MAX; n++) total += g_save.wins[m][n];
+        if (total == 0 && !g_save.has_game) {
+            ui_text(L("はじめてなら「あそびかた」の", "New here? Try the tutorial"), 290, 180, 0.36f, COL_TEXT_SOFT, UI_CENTER);
+            ui_text(L("チュートリアルへ!", "under How to Play!"), 290, 194, 0.36f, COL_TEXT_SOFT, UI_CENTER);
+        }
+    }
     top_update_notice(206);
 }
 
@@ -554,7 +593,7 @@ static void top_game(void)
     ui_text(L("ハムスター同士は ななめでも となりあっちゃダメ", "Hamsters can't touch, not even diagonally"),
             200, 188, 0.4f, COL_TEXT, UI_CENTER);
 
-    if (g_toast_timer > 0) banner(206, g_toast, g_toast_bad ? COL_WRONG : COL_TEXT);
+    if (g_toast_timer > 0) banner(206, g_toast, g_toast_bad ? COL_WRONG : COL_TOAST);
     else top_update_notice(206);
 }
 
@@ -708,6 +747,15 @@ static void top_help(void)
                     204, 46, 176, 0.4f, COL_TEXT);
 }
 
+static const char *theme_name(int t)
+{
+    switch (t) {
+    case THEME_COCOA:    return L("ココア", "Cocoa");
+    case THEME_MIDNIGHT: return L("ミッドナイト", "Midnight");
+    default:             return L("通常", "Normal");
+    }
+}
+
 static const char *update_status_text(const UpdInfo *u, char *buf, size_t cap)
 {
     switch (u->state) {
@@ -733,12 +781,12 @@ static const char *update_status_text(const UpdInfo *u, char *buf, size_t cap)
     return "";
 }
 
-static void top_settings(void)
+static void top_update(void)
 {
     char buf[400], ver[48];
     ui_target_top(COL_BG);
     ui_rect(0, 0, TOP_W, 28, COL_BTN);
-    ui_text(L("設定", "Settings"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    ui_text(L("アップデート", "Update"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
     snprintf(ver, sizeof(ver), L("いまのバージョン v%s", "Current version v%s"), APP_VERSION);
     ui_text(ver, 386, 14, 0.42f, COL_WHITE, UI_RIGHT);
 
@@ -760,6 +808,39 @@ static void top_settings(void)
         ui_text(L("※ 3DSX起動中はインストールできません(CIA版のみ)", "* Cannot install while running as .3dsx (CIA only)"), 257, 200, 0.36f, COL_WRONG, UI_CENTER);
 }
 
+static void top_settings(void)
+{
+    char buf[48];
+    ui_target_top(COL_BG);
+    ui_rect(0, 0, TOP_W, 28, COL_BTN);
+    ui_text(L("設定", "Settings"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    snprintf(buf, sizeof(buf), "Ver %s", APP_VERSION);
+    ui_text(buf, 386, 14, 0.45f, COL_WHITE, UI_RIGHT);
+
+    ui_hamster(66, 132, 38, MOOD_NORMAL, g_frame);
+    ui_round_rect(120, 38, 272, 184, 12, COL_CELL);
+    ui_text(L("テーマ", "Theme"), 134, 54, 0.45f, COL_TEXT, UI_LEFT);
+    for (int t = 0; t < THEME_COUNT; t++) {          /* swatches, the active one is outlined */
+        const Theme *th = ui_theme(t);
+        float x = 134 + (float)t * 84;
+        if (g_save.theme == t) ui_round_rect(x - 3, 66, 78, 54, 9, COL_TEXT);
+        ui_round_rect(x, 69, 72, 48, 7, th->bg);
+        ui_round_rect(x + 6, 75, 60, 14, 5, th->btn);
+        ui_round_rect(x + 6, 94, 38, 8, 3, th->text);
+        ui_circle(x + 56, 106, 5, th->green);
+    }
+    snprintf(buf, sizeof(buf), "%s", theme_name(g_save.theme));
+    ui_text(buf, 256, 134, 0.45f, COL_TEXT_SOFT, UI_CENTER);
+    if (audio_available())
+        ui_text(L("BGM・効果音を切り替えられます", "BGM and sound effects can be switched"), 256, 160, 0.38f, COL_TEXT_SOFT, UI_CENTER);
+    else
+        ui_text_wrapped(L("サウンドが使えません\n(SDカードの 3ds/dspfirm.cdc が必要です)",
+                          "Sound is unavailable\n(needs 3ds/dspfirm.cdc on the SD card)"),
+                        134, 152, 244, 0.38f, COL_WRONG);
+    if (g_upd.state == UPD_AVAILABLE || g_upd.state == UPD_DONE)
+        ui_text(L("★ アップデートがあります", "★ An update is available"), 256, 200, 0.4f, COL_GREEN_DK, UI_CENTER);
+}
+
 static void draw_top(void)
 {
     switch (g_state) {
@@ -772,6 +853,8 @@ static void draw_top(void)
     case ST_FAILED: top_failed(); break;
     case ST_HELP:   top_help(); break;
     case ST_SETTINGS: top_settings(); break;
+    case ST_UPDATE: top_update(); break;
+    case ST_TUTORIAL: top_tutorial(); break;
     }
 }
 
@@ -831,7 +914,7 @@ static void bottom_mode(void)
     for (int m = 0; m < MODE_COUNT; m++) {
         float y = 14 + (float)m * 84;
         if (g_mode_cursor == m) ui_round_rect(21, y - 3, 278, 76, 12, COL_TEXT);
-        if (button(24, y, 272, 70, "", 0.5f, m == MODE_DUO ? RGB(226, 120, 90) : COL_BTN, COL_WHITE, true) ||
+        if (button(24, y, 272, 70, "", 0.5f, m == MODE_DUO ? COL_RED_BTN : COL_BTN, COL_WHITE, true) ||
             key_pick(g_mode_cursor, m, true)) {
             g_mode = m;
             enter_size();
@@ -867,8 +950,8 @@ static void bottom_size(void)
         const int n = lo + i;
         const float w = cols == 2 ? 148.0f : 296.0f;
         float x = cols == 2 ? 12 + (float)(i % 2) * 156 : 12, y = 10 + (float)(i / cols) * 62;
-        Color bg = g_mode == MODE_DUO ? (i == 0 ? COL_BTN : RGB(226, 120, 90))
-                                      : (i < 2 ? COL_GREEN : (i < 4 ? COL_BTN : RGB(226, 120, 90)));
+        Color bg = g_mode == MODE_DUO ? (i == 0 ? COL_BTN : COL_RED_BTN)
+                                      : (i < 2 ? COL_GREEN : (i < 4 ? COL_BTN : COL_RED_BTN));
         if (g_size_cursor == i) ui_round_rect(x - 3, y - 3, w + 6, 60, 11, COL_TEXT);
         snprintf(buf, sizeof(buf), "%d × %d", n, n);
         if (button(x, y, w, 54, "", 0.5f, bg, COL_WHITE, true) || key_pick(g_size_cursor, i, true)) {
@@ -1063,11 +1146,199 @@ static void bottom_help(void)
                     14, 36, 296, 0.36f, COL_TEXT);
     if (g_down_rep & KEY_RIGHT) g_help_page = 1;
     if (g_down_rep & KEY_LEFT) g_help_page = 0;
-    if (button(170, 200, 120, 32, g_help_page == 0 ? L("つぎへ >", "Next >") : L("< まえへ", "< Prev"),
+    if (button(30, 164, 260, 30, L("チュートリアル (4×4)", "Tutorial (4×4)"), 0.45f, COL_GREEN, COL_WHITE, true) ||
+        (g_down & KEY_X)) {
+        tutorial_start();
+        return;
+    }
+    if (button(170, 202, 120, 30, g_help_page == 0 ? L("つぎへ >", "Next >") : L("< まえへ", "< Prev"),
                0.45f, COL_BTN, COL_WHITE, true))
         g_help_page ^= 1;
-    if (button(30, 200, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
+    if (button(30, 202, 120, 30, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true) || (g_down & KEY_B))
         g_state = ST_TITLE;
+}
+
+/* ------------------------------------------------------------ tutorial */
+
+/* Part 1: a small 4x4 board with 3 colours (one hamster per colour, none sharing a row or column,
+ * none touching): every step has exactly one possible cell. Part 2: a real 4x4 board with 4 colours. */
+typedef enum { TUT_INFO, TUT_TAP, TUT_FREE } TutKind;
+
+typedef struct {
+    TutKind kind;
+    int target;               /* TUT_TAP: the cell to put a hamster on */
+    const char *ja, *en;
+} TutStep;
+
+static const uint8_t TUT_REGION_A[16] = { 0, 0, 0, 0,   0, 0, 2, 0,   2, 2, 2, 0,   2, 1, 2, 2 };
+static const uint8_t TUT_REGION_B[16] = { 2, 1, 0, 0,   2, 2, 3, 0,   2, 2, 3, 0,   2, 3, 3, 0 };
+static const uint8_t TUT_SOLUTION_B[4] = { 1, 3, 0, 2 };
+
+static const TutStep TUT_STEPS[] = {
+    { TUT_INFO, -1,
+      "チュートリアル 1/2\nまずは かんたんな 4×4・3色 で れんしゅう!\n\nルール\n・同じ色の中に ハムスターは 1ぴき\n・同じ たて・よこ には おけない\n・ななめでも となりあってはダメ",
+      "Tutorial 1/2\nFirst, a small 4×4 board with 3 colours.\n\nRules\n- One hamster in each colour\n- Never two in the same row or column\n- Hamsters can't touch, even diagonally" },
+    { TUT_TAP, 13,
+      "この色は 1マスだけ。ハムスターは ここにしか おけないね。\n\nひかっているマスを タップすると ×、もう1回タップすると ハムスターが おけるよ。",
+      "This colour has only one cell, so the hamster has to go there.\n\nTap the glowing cell once for a ×, and once more for a hamster." },
+    { TUT_TAP, 6,
+      "ハムスターの たて・よこ・となりには もう おけないので、うすい × が出たよ。\n\nつぎの色は おける場所が ここだけ! ひかっているマスに ハムスターを おこう。",
+      "The faint × marks cells that hamster rules out: its row, its column and its neighbours.\n\nNext colour: only this cell is left. Put a hamster on the glowing cell." },
+    { TUT_TAP, 0,
+      "のこりの色も おけるのは ここだけ! ひかっているマスに さいごのハムスターを おいてね。",
+      "The last colour fits in one cell too. Put the last hamster on the glowing cell." },
+    { TUT_INFO, -1,
+      "3色すべてに 1ぴきずつ おけたね!\n\nつぎは 本物のルールだよ。",
+      "One hamster in every colour - well done!\n\nNow for the real rules." },
+    { TUT_INFO, -1,
+      "チュートリアル 2/2\n本物のルール:\nたて・よこ・色 ごとに ハムスターは 1ぴき。4×4 なら ぜんぶで 4ひき!\n\n(ななめに となりあえないのは おなじ)",
+      "Tutorial 2/2\nThe real rules:\nONE hamster in every row, every column and every colour. On 4×4 that is 4 hamsters.\n\n(Hamsters still can't touch.)" },
+    { TUT_FREE, -1,
+      "じぶんで といてみよう!\nこまったら「ヒント」ボタン。\n\nまちがった場所に おくと『ミス』(×になるよ)。ほんばんでは 3回で失格!",
+      "Solve it yourself!\nStuck? Press Hint.\n\nA hamster on a wrong cell is a mistake (it becomes a ×). In a real game 3 mistakes disqualify you!" },
+    { TUT_INFO, -1,
+      "クリア! チュートリアル かんりょう!\n\nメニューの「はじめる」で あそぼう。\nデュオモードは 1列に 2ひき ずつだよ。",
+      "Cleared! Tutorial complete.\n\nPress Start in the menu to play.\nDuo Mode puts TWO hamsters on every line." },
+};
+#define TUT_STEP_COUNT ((int)(sizeof(TUT_STEPS) / sizeof(TUT_STEPS[0])))
+
+static QBoard g_tut_board;
+static int    g_tut_step;
+
+static void tut_load_board(int part)
+{
+    memset(&g_tut_board, 0, sizeof(g_tut_board));
+    g_tut_board.n = 4;
+    g_tut_board.k = 1;
+    memcpy(g_tut_board.region, part == 0 ? TUT_REGION_A : TUT_REGION_B, 16);
+    if (part == 1) memcpy(g_tut_board.solution, TUT_SOLUTION_B, 4);
+}
+
+static void tut_goto(int step)
+{
+    g_tut_step = step;
+    if (step == 0) tut_load_board(0);
+    if (step == 5) tut_load_board(1);
+    g_toast_timer = 0;
+    set_mood(step == TUT_STEP_COUNT - 1 ? MOOD_HAPPY : MOOD_NORMAL, step == TUT_STEP_COUNT - 1 ? 100000 : 0);
+}
+
+static void tutorial_start(void)
+{
+    g_sel = 5;
+    tut_goto(0);
+    g_state = ST_TUTORIAL;
+}
+
+/* a tap (or A) on a board cell */
+static void tut_tap(int idx)
+{
+    const TutStep *st = &TUT_STEPS[g_tut_step];
+    uint8_t *cell = &g_tut_board.state[idx];
+
+    if (st->kind == TUT_INFO) return;
+    if (st->kind == TUT_TAP) {
+        if (idx != st->target) {
+            toast(L("ひかっているマスを タップしてね", "Tap the glowing cell"));
+            return;
+        }
+        *cell = (uint8_t)(*cell == CELL_EMPTY ? CELL_MARK : CELL_HAMSTER);
+        sfx(*cell == CELL_HAMSTER ? SFX_PLACE : SFX_MARK);
+        if (*cell == CELL_HAMSTER) { set_mood(MOOD_HAPPY, 60); tut_goto(g_tut_step + 1); }
+        return;
+    }
+    /* free play on the real board */
+    const uint8_t next = (uint8_t)((*cell + 1) % 3);
+    if (next == CELL_HAMSTER && !queens_is_solution(&g_tut_board, idx)) {
+        *cell = CELL_MARK;
+        set_mood(MOOD_WORRY, 90);
+        toast_bad(L("ミス! (ほんばんでは 3回で失格)", "Mistake! (3 of these end a real game)"));
+        sfx(SFX_MISTAKE);
+        return;
+    }
+    *cell = next;
+    sfx(next == CELL_HAMSTER ? SFX_PLACE : (next == CELL_MARK ? SFX_MARK : SFX_ERASE));
+    if (queens_is_solved(&g_tut_board)) { sfx(SFX_CLEAR); tut_goto(g_tut_step + 1); }
+}
+
+static void top_tutorial(void)
+{
+    char buf[24];
+    const TutStep *st = &TUT_STEPS[g_tut_step];
+    ui_target_top(COL_BG);
+    ui_rect(0, 0, TOP_W, 28, COL_BTN);
+    ui_text(L("チュートリアル", "Tutorial"), 14, 14, 0.55f, COL_WHITE, UI_LEFT);
+    snprintf(buf, sizeof(buf), "%d / %d", g_tut_step + 1, TUT_STEP_COUNT);
+    ui_text(buf, 386, 14, 0.45f, COL_WHITE, UI_RIGHT);
+
+    int mood = g_mood_timer > 0 ? g_mood : MOOD_NORMAL;
+    ui_hamster(62, 132, 36, mood, g_frame);
+    ui_round_rect(112, 38, 280, 160, 12, COL_CELL);
+    ui_text_wrapped(L(st->ja, st->en), 124, 46, 258, 0.4f, COL_TEXT);
+    if (g_toast_timer > 0) banner(206, g_toast, g_toast_bad ? COL_WRONG : COL_TOAST);
+    else ui_text(L("B: やめる", "B: quit"), 386, 214, 0.34f, COL_TEXT_SOFT, UI_RIGHT);
+}
+
+static void bottom_tutorial(void)
+{
+    const TutStep *st = &TUT_STEPS[g_tut_step];
+    Layout l = board_layout(&g_tut_board, 4, 8, BOARD_AREA);
+    const bool last = g_tut_step == TUT_STEP_COUNT - 1;
+    const bool auto_x = (g_tut_step >= 2 && g_tut_step <= 4) || (g_tut_step >= 5 && g_save.auto_x);
+
+    ui_target_bottom(COL_BG);
+    draw_board(&g_tut_board, &l, st->kind != TUT_INFO, auto_x, true);
+    if (st->kind == TUT_TAP) {                      /* the cell to use pulses */
+        float x = l.x + (float)(st->target % 4) * (float)l.cs, y = l.y + (float)(st->target / 4) * (float)l.cs;
+        float t = 3.0f + 2.0f * sinf((float)g_frame * 0.18f);
+        ui_rect(x, y, (float)l.cs, t, COL_WRONG);
+        ui_rect(x, y + (float)l.cs - t, (float)l.cs, t, COL_WRONG);
+        ui_rect(x, y, t, (float)l.cs, COL_WRONG);
+        ui_rect(x + (float)l.cs - t, y, t, (float)l.cs, COL_WRONG);
+    }
+
+    /* board input */
+    if (st->kind != TUT_INFO) {
+        if (g_touch_down && !g_tap_used && g_tp.px >= l.x && g_tp.px < l.x + (float)(l.cs * 4) &&
+            g_tp.py >= l.y && g_tp.py < l.y + (float)(l.cs * 4)) {
+            g_sel = (int)((g_tp.py - l.y) / (float)l.cs) * 4 + (int)((g_tp.px - l.x) / (float)l.cs);
+            g_tap_used = true;
+            tut_tap(g_sel);
+        }
+        {
+            int r = g_sel / 4, c = g_sel % 4;
+            if ((g_down_rep & KEY_UP) && r > 0) r--;
+            if ((g_down_rep & KEY_DOWN) && r < 3) r++;
+            if ((g_down_rep & KEY_LEFT) && c > 0) c--;
+            if ((g_down_rep & KEY_RIGHT) && c < 3) c++;
+            g_sel = r * 4 + c;
+        }
+        if (g_down & KEY_A) tut_tap(g_sel);
+        if ((g_down & KEY_B) && g_tut_board.state[g_sel] != CELL_EMPTY && st->kind == TUT_FREE) g_tut_board.state[g_sel] = CELL_EMPTY;
+    }
+
+    /* side buttons */
+    if (st->kind == TUT_FREE && button(236, 42, 80, 36, L("ヒント", "Hint"), 0.45f, COL_BTN_ALT, COL_TEXT, true)) {
+        if (queens_hint(&g_tut_board) >= 0) {
+            sfx(SFX_HINT);
+            if (queens_is_solved(&g_tut_board)) { sfx(SFX_CLEAR); tut_goto(g_tut_step + 1); }
+        }
+    }
+    if (st->kind == TUT_INFO &&
+        (button(228, 96, 92, 44, last ? L("おわる", "Finish") : L("つぎへ >", "Next >"), 0.48f, COL_GREEN, COL_WHITE, true) ||
+         (g_down & KEY_A))) {
+        if (last) g_state = ST_HELP;
+        else tut_goto(g_tut_step + 1);
+        return;
+    }
+    if (st->kind != TUT_INFO || !last) {
+        if (button(236, 176, 80, 34, L("やめる", "Quit"), 0.42f, COL_BTN_ALT, COL_TEXT, true) || (st->kind == TUT_INFO && (g_down & KEY_B)) ||
+            (g_down & KEY_START)) {
+            g_state = ST_HELP;
+            return;
+        }
+        if (st->kind == TUT_TAP && (g_down & KEY_B)) { g_state = ST_HELP; return; }
+    }
 }
 
 static void relaunch_after_update(void)
@@ -1083,42 +1354,86 @@ static void relaunch_after_update(void)
 static void bottom_settings(void)
 {
     char label[64];
+    const bool upd_new = g_upd.state == UPD_AVAILABLE || g_upd.state == UPD_DONE;
+    bool act[8] = { false, false, false, false, false, false, false, false };
+
+    ui_target_bottom(COL_BG);
+
+    /* keys: rows 0-2 hold two items each, row 3 is "updates", row 4 is "back" */
+    {
+        int row = g_set_cursor < 6 ? g_set_cursor / 2 : g_set_cursor - 3;
+        if ((g_down_rep & KEY_DOWN) && row < 4) row++;
+        if ((g_down_rep & KEY_UP) && row > 0) row--;
+        if ((g_down_rep & KEY_RIGHT) && row < 3) g_set_col = 1;
+        if ((g_down_rep & KEY_LEFT) && row < 3) g_set_col = 0;
+        int cur = row < 3 ? row * 2 + g_set_col : row + 3;
+        if (cur != g_set_cursor) { g_set_cursor = cur; sfx(SFX_MOVE); }
+    }
+
+    for (int i = 0; i < 6; i++) {
+        const float x = 12 + (float)(i % 2) * 152, y = 12 + (float)(i / 2) * 42;
+        switch (i) {
+        case 0: snprintf(label, sizeof(label), "BGM: %s", g_save.bgm_off ? "OFF" : "ON"); break;
+        case 1: snprintf(label, sizeof(label), L("効果音: %s", "SFX: %s"), g_save.sfx_off ? "OFF" : "ON"); break;
+        case 2: snprintf(label, sizeof(label), L("テーマ: %s", "Theme: %s"), theme_name(g_save.theme)); break;
+        /* shown in both languages so it can be found whichever one is active */
+        case 3: snprintf(label, sizeof(label), "言語/Lang: %s", g_lang == LANG_EN ? "English" : "日本語"); break;
+        case 4: snprintf(label, sizeof(label), L("じどう×: %s", "Auto ×: %s"), g_save.auto_x ? "ON" : "OFF"); break;
+        default: snprintf(label, sizeof(label), L("起動時チェック: %s", "Startup check: %s"), g_save.auto_update ? "ON" : "OFF"); break;
+        }
+        if (g_set_cursor == i) ui_round_rect(x - 3, y - 3, 150, 40, 10, COL_TEXT);
+        act[i] = button(x, y, 144, 34, label, 0.4f, COL_BTN_ALT, COL_TEXT, true);
+    }
+    if (g_set_cursor == 6) ui_round_rect(9, 137, 302, 42, 11, COL_TEXT);
+    act[6] = button(12, 140, 296, 36, L("アップデート >", "Updates >"), 0.48f, COL_BTN, COL_WHITE, true);
+    if (upd_new) ui_text("NEW", 296, 148, 0.36f, COL_WHITE, UI_RIGHT);
+    if (g_set_cursor == 7) ui_round_rect(97, 188, 126, 38, 10, COL_TEXT);
+    act[7] = button(100, 191, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, true);
+
+    for (int i = 0; i < 8; i++) {
+        if (act[i]) { g_set_cursor = i; if (i < 6) g_set_col = i % 2; g_tap_used = true; }
+        else if (key_pick(g_set_cursor, i, true)) act[i] = true;
+    }
+    if (act[0]) { g_save.bgm_off ^= 1; audio_set_bgm(!g_save.bgm_off); save_write(&g_save); }
+    if (act[1]) { g_save.sfx_off ^= 1; audio_set_sfx(!g_save.sfx_off); save_write(&g_save); }
+    if (act[2]) { g_save.theme = (uint8_t)((g_save.theme + 1) % THEME_COUNT); ui_set_theme(g_save.theme); save_write(&g_save); }
+    if (act[3]) {
+        g_save.lang = (uint8_t)(g_lang == LANG_EN ? LANG_PREF_JA : LANG_PREF_EN);
+        g_lang = lang_from_pref(g_save.lang);
+        save_write(&g_save);
+    }
+    if (act[4]) { g_save.auto_x ^= 1; save_write(&g_save); }
+    if (act[5]) { g_save.auto_update ^= 1; save_write(&g_save); }
+    if (act[6]) enter_update(ST_SETTINGS);
+    if (act[7] || (g_down & KEY_B)) g_state = ST_TITLE;
+}
+
+static void bottom_update(void)
+{
     UpdState st = g_upd.state;
     bool busy_check = (st == UPD_CHECKING);
     bool busy_install = (st == UPD_DOWNLOADING || st == UPD_VERIFYING || st == UPD_INSTALLING);
     const bool can_check = !busy_check && !busy_install && st != UPD_DONE;
     const bool can_install = st == UPD_DOWNLOADING || st == UPD_DONE || (st == UPD_AVAILABLE && g_upd.can_install);
-    const bool en[6] = { can_check, can_install, !busy_install, !busy_install, true, !busy_install };
-    bool act[6] = { false, false, false, false, false, false };
+    const bool en[3] = { can_check, can_install, !busy_install };
+    bool act[3] = { false, false, false };
 
     ui_target_bottom(COL_BG);
-    menu_nav(&g_set_cursor, 6, en);
+    menu_nav(&g_upd_cursor, 3, en);
 
-    act[0] = button(30, 12, 260, 34, L("アップデートをさがす", "Check for updates"), 0.48f, COL_BTN, COL_WHITE, can_check);
+    act[0] = button(34, 26, 252, 44, L("アップデートをさがす", "Check for updates"), 0.5f, COL_BTN, COL_WHITE, can_check);
     if (st == UPD_DOWNLOADING)
-        act[1] = button(30, 50, 260, 34, L("ちゅうし", "Cancel"), 0.48f, COL_BTN_ALT, COL_TEXT, true);
+        act[1] = button(34, 84, 252, 44, L("ちゅうし", "Cancel"), 0.5f, COL_BTN_ALT, COL_TEXT, true);
     else if (st == UPD_DONE)
-        act[1] = button(30, 50, 260, 34, L("再起動する", "Restart"), 0.48f, COL_GREEN, COL_WHITE, true);
+        act[1] = button(34, 84, 252, 44, L("再起動する", "Restart"), 0.5f, COL_GREEN, COL_WHITE, true);
     else
-        act[1] = button(30, 50, 260, 34, L("インストールする", "Install"), 0.48f, COL_GREEN, COL_WHITE, can_install);
+        act[1] = button(34, 84, 252, 44, L("インストールする", "Install"), 0.5f, COL_GREEN, COL_WHITE, can_install);
+    act[2] = button(100, 160, 120, 36, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, en[2]);
 
-    snprintf(label, sizeof(label), L("起動時に自動チェック: %s", "Check at startup: %s"), g_save.auto_update ? "ON" : "OFF");
-    act[2] = button(30, 92, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, en[2]);
-    snprintf(label, sizeof(label), L("じどう×(ひかえめな目印): %s", "Auto × (faint marks): %s"), g_save.auto_x ? "ON" : "OFF");
-    act[3] = button(30, 126, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, en[3]);
-    /* always shown in both languages so it can be found whichever one is active */
-    snprintf(label, sizeof(label), "言語 / Language: %s", g_lang == LANG_EN ? "English" : "日本語");
-    act[4] = button(30, 160, 260, 30, label, 0.4f, COL_BTN_ALT, COL_TEXT, en[4]);
-    act[5] = button(100, 198, 120, 32, L("もどる", "Back"), 0.5f, COL_BTN_ALT, COL_TEXT, en[5]);
-
-    {   /* selection marker */
-        static const float cy[6] = { 29, 67, 107, 141, 175, 214 };
-        ui_sunflower_seed(g_set_cursor == 5 ? 82 : 16, cy[g_set_cursor], 8);
-    }
-
-    for (int i = 0; i < 6; i++) {
-        if (act[i]) { g_set_cursor = i; g_tap_used = true; }
-        if (key_pick(g_set_cursor, i, en[i])) act[i] = true;
+    ui_sunflower_seed(g_upd_cursor == 2 ? 82 : 18, g_upd_cursor == 0 ? 48 : (g_upd_cursor == 1 ? 106 : 178), 9);
+    for (int i = 0; i < 3; i++) {
+        if (act[i]) { g_upd_cursor = i; g_tap_used = true; }
+        else if (key_pick(g_upd_cursor, i, en[i])) act[i] = true;
     }
     if (act[0]) updater_check();
     if (act[1]) {
@@ -1126,15 +1441,7 @@ static void bottom_settings(void)
         else if (st == UPD_DONE) relaunch_after_update();
         else updater_install();
     }
-    if (act[2]) { g_save.auto_update ^= 1; save_write(&g_save); }
-    if (act[3]) { g_save.auto_x ^= 1; save_write(&g_save); }
-    if (act[4]) {
-        g_save.lang = (uint8_t)(g_lang == LANG_EN ? LANG_PREF_JA : LANG_PREF_EN);
-        g_lang = lang_from_pref(g_save.lang);
-        save_write(&g_save);
-    }
-    if (act[5] || (!busy_install && (g_down & KEY_B)))
-        g_state = ST_TITLE;
+    if (act[2] || (!busy_install && (g_down & KEY_B))) g_state = g_update_back;
 }
 
 static void draw_bottom(void)
@@ -1149,6 +1456,8 @@ static void draw_bottom(void)
     case ST_FAILED: bottom_failed(); break;
     case ST_HELP:   bottom_help(); break;
     case ST_SETTINGS: bottom_settings(); break;
+    case ST_UPDATE: bottom_update(); break;
+    case ST_TUTORIAL: bottom_tutorial(); break;
     }
 }
 
@@ -1190,6 +1499,10 @@ int main(void)
     updater_init();
     save_load(&g_save);
     g_lang = lang_from_pref(g_save.lang);
+    ui_set_theme(g_save.theme);
+    audio_set_bgm(!g_save.bgm_off);
+    audio_set_sfx(!g_save.sfx_off);
+    audio_init();
     for (int m = 0; m < MODE_COUNT; m++)
         for (int i = 0; i <= Q_MAX; i++) g_last_bank[m][i] = -1;
     hidSetRepeatParameters(18, 4);
@@ -1209,9 +1522,10 @@ int main(void)
 
         updater_get(&g_upd);
         sync_power_policy();
+        if ((g_down & KEY_B) && g_state != ST_GAME && g_state != ST_TITLE && g_state != ST_FAILED) sfx(SFX_BACK);
         if (g_state == ST_TITLE && !g_update_prompted && g_upd.state == UPD_AVAILABLE && g_upd.can_install) {
             g_update_prompted = true;
-            enter_settings();
+            enter_update(ST_TITLE);
         }
 
         update_timers();
@@ -1225,6 +1539,7 @@ int main(void)
 
     if ((g_state == ST_GAME || g_state == ST_PAUSE || g_state == ST_FAILED) && !queens_is_solved(&g_board)) save_game();
     updater_exit();
+    audio_exit();
     ui_exit();
     return 0;
 }

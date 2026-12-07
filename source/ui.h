@@ -14,30 +14,40 @@ typedef uint32_t Color;
 #define RGB(r, g, b)     C2D_Color32((r), (g), (b), 255)
 #define RGBA(r, g, b, a) C2D_Color32((r), (g), (b), (a))
 
-/* palette: warm hamster colours */
-#define COL_BG        RGB(255, 244, 220)
-#define COL_BG_DARK   RGB(244, 226, 190)
-#define COL_CELL      RGB(255, 252, 245)
-#define COL_PEER      RGB(255, 240, 196)
-#define COL_SAME      RGB(255, 205, 140)
-#define COL_SEL       RGB(255, 196, 70)
-#define COL_FLASH     RGB(255, 170, 170)
-#define COL_LINE      RGB(214, 190, 160)
-#define COL_LINE_BOLD RGB(110, 70, 40)
-#define COL_TEXT      RGB(92, 58, 33)
-#define COL_TEXT_SOFT RGB(150, 112, 80)
-#define COL_GIVEN     RGB(92, 58, 33)
-#define COL_PLAYER    RGB(28, 112, 170)
-#define COL_WRONG     RGB(214, 48, 49)
-#define COL_NOTE      RGB(120, 120, 130)
-#define COL_BTN       RGB(244, 169, 80)
-#define COL_BTN_SIDE  RGB(196, 120, 40)
-#define COL_BTN_ALT   RGB(255, 214, 140)
-#define COL_BTN_OFF   RGB(210, 200, 188)
-#define COL_GREEN     RGB(127, 176, 105)
-#define COL_GREEN_DK  RGB(86, 130, 70)
-#define COL_PINK      RGB(255, 154, 162)
-#define COL_WHITE     RGB(255, 255, 255)
+/* Colour themes (Settings): normal, cocoa, midnight. The COL_* names read the active theme. */
+enum { THEME_NORMAL = 0, THEME_COCOA, THEME_MIDNIGHT, THEME_COUNT };
+
+typedef struct {
+    Color bg, bg_dark, cell, line_bold, text, text_soft, text_off, wrong, toast;
+    Color btn, btn_side, btn_alt, btn_off, btn_off_side, green, green_dk, pink, red_btn;
+    uint8_t board_r, board_g, board_b;      /* frame and lines of the board */
+} Theme;
+
+extern const Theme *g_theme;
+void ui_set_theme(int theme);                /* 0 .. THEME_COUNT - 1 */
+const Theme *ui_theme(int theme);            /* a theme's colours (for the preview swatches) */
+
+#define COL_BG          (g_theme->bg)
+#define COL_BG_DARK     (g_theme->bg_dark)
+#define COL_CELL        (g_theme->cell)
+#define COL_LINE_BOLD   (g_theme->line_bold)
+#define COL_TEXT        (g_theme->text)
+#define COL_TEXT_SOFT   (g_theme->text_soft)
+#define COL_TEXT_OFF    (g_theme->text_off)
+#define COL_WRONG       (g_theme->wrong)
+#define COL_TOAST       (g_theme->toast)    /* message bar: always dark, white text on it */
+#define COL_BTN         (g_theme->btn)
+#define COL_BTN_SIDE    (g_theme->btn_side)
+#define COL_BTN_ALT     (g_theme->btn_alt)
+#define COL_BTN_OFF     (g_theme->btn_off)
+#define COL_BTN_OFF_SIDE (g_theme->btn_off_side)
+#define COL_GREEN       (g_theme->green)
+#define COL_GREEN_DK    (g_theme->green_dk)
+#define COL_PINK        (g_theme->pink)
+#define COL_RED_BTN     (g_theme->red_btn)
+#define COL_BOARD       RGB(g_theme->board_r, g_theme->board_g, g_theme->board_b)
+#define BOARD_A(a)      RGBA(g_theme->board_r, g_theme->board_g, g_theme->board_b, (a))
+#define COL_WHITE       RGB(255, 255, 255)
 
 enum { UI_LEFT = 0, UI_CENTER = 1, UI_RIGHT = 2 };
 enum { MOOD_NORMAL = 0, MOOD_HAPPY, MOOD_WORRY, MOOD_SLEEP };

@@ -11,6 +11,7 @@ static bool         s_cfgu;
 
 bool ui_init(void)
 {
+    ui_set_theme(THEME_NORMAL);
     gfxInitDefault();
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) return false;
     if (!C2D_Init(8192)) return false;

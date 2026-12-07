@@ -11,7 +11,7 @@ typedef struct {
     uint8_t  auto_update;      /* check for updates on start-up */
     uint8_t  auto_x;           /* show x on cells that a hamster rules out */
     uint8_t  lang;             /* LANG_PREF_*: 0 = console language, 1 = ja, 2 = en */
-    uint8_t  reserved0;
+    uint8_t  theme;            /* THEME_NORMAL / THEME_COCOA / THEME_MIDNIGHT */
     /* statistics, indexed by mode (MODE_NORMAL / MODE_DUO) and board size */
     uint32_t best_time[MODE_COUNT][Q_MAX + 1];   /* seconds, 0 = none */
     uint32_t wins[MODE_COUNT][Q_MAX + 1];
@@ -24,7 +24,8 @@ typedef struct {
     uint8_t  failed;           /* disqualified, the "retry / continue" choice is still open */
     uint32_t elapsed;          /* seconds */
     uint16_t hints;
-    uint16_t reserved2;
+    uint8_t  bgm_off;          /* settings, stored as "off" so that old saves keep the sound on */
+    uint8_t  sfx_off;
     QBoard   board;
 } SaveData;
 

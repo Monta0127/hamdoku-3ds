@@ -39,6 +39,8 @@ The QR code always points to the latest release's `hamdoku.cia`. If it does not 
 
 **Streak**: clears in a row without being disqualified, recorded per mode (current and best).
 
+**Tutorial**: **Title > How to Play > Tutorial**. Learn the basics on a 4×4 board with 3 colours, then solve one 4×4 puzzle with the real rules (4 colours).
+
 | Control | Action |
 |---|---|
 | Touch | Tap a cell: 1st tap = ×, 2nd = hamster, 3rd = clear |
@@ -48,7 +50,9 @@ The QR code always points to the latest release's `hamdoku.cia`. If it does not 
 | START | Pause menu |
 
 Menus: D-pad Up/Down (Left/Right too on the size screen) to choose, **A** to confirm, **B** to go back.
-The language (Japanese / English) and updates are in **Title > Settings**.
+**Title > Settings** has: BGM on/off, sound effects on/off, theme (Normal / Cocoa / Midnight), language (Japanese / English),
+auto ×, the startup update check, and the updater.
+Sound goes through the 3DS DSP, so `3ds/dspfirm.cdc` (a DSP firmware dump) must be on the SD card; without it there is no sound (Settings says so).
 
 ## Updates
 

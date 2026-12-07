@@ -41,4 +41,7 @@ $CC $CFLAGS -o "$OUT/queens" test_queens.c queens_gen.c duo_solver.c ../source/q
 mkdir -p "$OUT/save"
 $CC $CFLAGS -DDATA_DIR=\"$OUT/save\" -o "$OUT/save_test" test_save.c ../source/save.c ../source/queens.c
 "$OUT/save_test"
+
+$CC $CFLAGS -o "$OUT/synth" test_synth.c ../source/synth.c -lm
+"$OUT/synth"
 echo "ALL HOST TESTS PASSED"

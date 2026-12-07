@@ -4,6 +4,63 @@
 #include <string.h>
 #include <math.h>
 
+/* ------------------------------------------------------------ themes */
+
+static Theme g_themes[THEME_COUNT];
+const Theme *g_theme = &g_themes[THEME_NORMAL];
+static bool g_themes_ready;
+
+static void themes_build(void)
+{
+    Theme *t;
+
+    t = &g_themes[THEME_NORMAL];                 /* warm hamster colours */
+    t->bg = RGB(255, 244, 220);   t->bg_dark = RGB(244, 226, 190);  t->cell = RGB(255, 252, 245);
+    t->line_bold = RGB(110, 70, 40);
+    t->text = RGB(92, 58, 33);    t->text_soft = RGB(150, 112, 80); t->text_off = RGB(140, 130, 120);
+    t->wrong = RGB(214, 48, 49);  t->toast = RGB(92, 58, 33);
+    t->btn = RGB(244, 169, 80);   t->btn_side = RGB(196, 120, 40);  t->btn_alt = RGB(255, 214, 140);
+    t->btn_off = RGB(210, 200, 188); t->btn_off_side = RGB(180, 170, 158);
+    t->green = RGB(127, 176, 105); t->green_dk = RGB(86, 130, 70);
+    t->pink = RGB(255, 154, 162); t->red_btn = RGB(226, 120, 90);
+    t->board_r = 70; t->board_g = 46; t->board_b = 32;
+
+    t = &g_themes[THEME_COCOA];                  /* milk chocolate */
+    t->bg = RGB(222, 196, 172);   t->bg_dark = RGB(203, 172, 146);  t->cell = RGB(243, 231, 219);
+    t->line_bold = RGB(84, 50, 36);
+    t->text = RGB(66, 38, 28);    t->text_soft = RGB(122, 84, 66);  t->text_off = RGB(128, 108, 96);
+    t->wrong = RGB(190, 45, 45);  t->toast = RGB(66, 38, 28);
+    t->btn = RGB(140, 84, 60);    t->btn_side = RGB(96, 54, 38);    t->btn_alt = RGB(236, 214, 194);
+    t->btn_off = RGB(196, 176, 160); t->btn_off_side = RGB(160, 140, 126);
+    t->green = RGB(112, 148, 98); t->green_dk = RGB(78, 112, 70);
+    t->pink = RGB(222, 150, 150); t->red_btn = RGB(178, 76, 60);
+    t->board_r = 58; t->board_g = 34; t->board_b = 26;
+
+    t = &g_themes[THEME_MIDNIGHT];               /* dark blue night */
+    t->bg = RGB(22, 26, 46);      t->bg_dark = RGB(34, 40, 68);     t->cell = RGB(40, 46, 78);
+    t->line_bold = RGB(150, 162, 225);
+    t->text = RGB(232, 234, 248); t->text_soft = RGB(150, 160, 196); t->text_off = RGB(110, 116, 142);
+    t->wrong = RGB(255, 110, 110); t->toast = RGB(70, 80, 140);
+    t->btn = RGB(86, 104, 214);   t->btn_side = RGB(52, 64, 150);   t->btn_alt = RGB(58, 66, 108);
+    t->btn_off = RGB(52, 56, 78); t->btn_off_side = RGB(38, 42, 60);
+    t->green = RGB(62, 150, 120); t->green_dk = RGB(40, 110, 90);
+    t->pink = RGB(240, 140, 170); t->red_btn = RGB(214, 84, 104);
+    t->board_r = 12; t->board_g = 14; t->board_b = 30;
+}
+
+const Theme *ui_theme(int theme)
+{
+    if (!g_themes_ready) { themes_build(); g_themes_ready = true; }
+    return &g_themes[theme < 0 || theme >= THEME_COUNT ? THEME_NORMAL : theme];
+}
+
+void ui_set_theme(int theme)
+{
+    if (!g_themes_ready) { themes_build(); g_themes_ready = true; }
+    if (theme < 0 || theme >= THEME_COUNT) theme = THEME_NORMAL;
+    g_theme = &g_themes[theme];
+}
+
 void ui_round_rect(float x, float y, float w, float h, float r, Color c)
 {
     if (r * 2 > w) r = w / 2;
